@@ -1,0 +1,79 @@
+export type FairwayResult = 'hit' | 'left' | 'right' | 'na';
+
+export type EntryMode = 'detailed' | 'summary';
+
+export type HoleCount = 9 | 18;
+
+export interface HoleRecord {
+  id?: number;
+  roundId?: number;
+  holeNumber: number;
+  par: 3 | 4 | 5;
+  strokes: number;
+  putts: number;
+  penalties: number;
+  fairway: FairwayResult;
+  gir: boolean;
+}
+
+export interface GolfRound {
+  id: number;
+  courseId: number | null;
+  courseName: string;
+  teeName: string;
+  playedAt: string;
+  holeCount: HoleCount;
+  courseRating: number;
+  slopeRating: number;
+  coursePar: number;
+  entryMode: EntryMode;
+  totalScore: number;
+  totalPutts: number | null;
+  totalPenalties: number;
+  fairwaysHit: number | null;
+  fairwaysPossible: number | null;
+  greensHit: number | null;
+  notes: string;
+  createdAt: string;
+  holes: HoleRecord[];
+}
+
+export interface GolfRoundPayload {
+  courseId?: number | null;
+  courseName: string;
+  teeName: string;
+  playedAt: string;
+  holeCount: HoleCount;
+  courseRating: number;
+  slopeRating: number;
+  coursePar: number;
+  entryMode: EntryMode;
+  totalScore: number;
+  totalPutts: number | null;
+  totalPenalties: number;
+  fairwaysHit: number | null;
+  fairwaysPossible: number | null;
+  greensHit: number | null;
+  notes: string;
+  holes: HoleRecord[];
+}
+
+export interface CourseTemplate {
+  id: number;
+  name: string;
+  teeName: string;
+  holeCount: HoleCount;
+  courseRating: number;
+  slopeRating: number;
+  holePars: Array<3 | 4 | 5>;
+  updatedAt: string;
+}
+
+export interface CourseTemplatePayload {
+  name: string;
+  teeName: string;
+  holeCount: HoleCount;
+  courseRating: number;
+  slopeRating: number;
+  holePars: Array<3 | 4 | 5>;
+}

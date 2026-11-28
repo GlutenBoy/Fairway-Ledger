@@ -1,0 +1,529 @@
+import express from 'express';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  clearAllRounds,
+  createRound,
+  deleteCourse,
+  deleteRound,
+  listCourses,
+  listRounds,
+  seedSampleSeason,
+  updateRound,
+  upsertCourse,
+} from './server/db.ts';
+import type {
+  CourseTemplatePayload,
+  FairwayResult,
+  GolfRoundPayload,
+  HoleCount,
+  HoleRecord,
+} from './src/types/golf.ts';
+
+function isValidDateString(val: unknown): val is string {
+  return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+function asInt(val: unknown, min: number, max: number): number | null {
+  if (typeof val !== 'number' || !Number.isInteger(val) || val < min || val > max) {
+    return null;
+  }
+  return val;
+}
+
+function asNum(val: unknown, min: number, max: number): number | null {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max) {
+    return null;
+  }
+  return val;
+}
+
+function validateHole(raw: unknown, index: number): HoleRecord | string {
+  if (!raw || typeof raw !== 'object') {
+    return `Hole ${index + 1} must be an object`;
+  }
+  const obj = raw as Record<string, unknown>;
+  const holeNumber = asInt(obj.holeNumber, 1, 18);
+  if (holeNumber === null) return `Invalid hole number at index ${index}`;
+
+  const par = obj.par;
+  if (par !== 3 && par !== 4 && par !== 5) {
+    return `Hole ${holeNumber} par must be 3, 4, or 5`;
+  }
+
+  const strokes = asInt(obj.strokes, 1, 20);
+  if (strokes === null) return `Hole ${holeNumber} strokes must be between 1 and 20`;
+
+  const putts = asInt(obj.putts, 0, strokes);
+  if (putts === null) return `Hole ${holeNumber} putts must be between 0 and ${strokes}`;
+
+  const penalties = asInt(obj.penalties, 0, strokes);
+  if (penalties === null) return `Hole ${holeNumber} penalties must be between 0 and ${strokes}`;
+
+  if (putts + penalties > strokes) {
+    return `Hole ${holeNumber} putts plus penalties (${putts + penalties}) cannot exceed strokes (${strokes})`;
+  }
+
+  const fairway = obj.fairway as FairwayResult;
+  if (fairway !== 'hit' && fairway !== 'left' && fairway !== 'right' && fairway !== 'na') {
+    return `Hole ${holeNumber} fairway selection is invalid`;
+  }
+
+  const gir = Boolean(obj.gir);
+
+  return {
+    holeNumber,
+    par,
+    strokes,
+    putts,
+    penalties,
+    fairway: par === 3 ? 'na' : fairway,
+    gir,
+  };
+}
+
+function validateRoundPayload(body: unknown): GolfRoundPayload | string {
+  if (!body || typeof body !== 'object') return 'Request body must be a JSON object';
+  const obj = body as Record<string, unknown>;
+
+  if (typeof obj.courseName !== 'string' || obj.courseName.trim().length === 0 || obj.courseName.trim().length > 100) {
+    return 'Course name is required (1–100 characters)';
+  }
+  let courseId: number | null = null;
+  if (obj.courseId !== undefined && obj.courseId !== null) {
+    courseId = asInt(obj.courseId, 1, 1_000_000_000);
+    if (courseId === null) return 'Invalid course ID';
+  }
+  const teeName = typeof obj.teeName === 'string' ? obj.teeName.trim().slice(0, 40) : 'White';
+  if (!isValidDateString(obj.playedAt)) {
+    return 'Played date must be formatted as YYYY-MM-DD';
+  }
+  const holeCount: HoleCount | null = obj.holeCount === 9 ? 9 : obj.holeCount === 18 ? 18 : null;
+  if (!holeCount) return 'Hole count must be 9 or 18';
+
+  const coursePar = asInt(obj.coursePar, holeCount * 3, holeCount * 5);
+  if (coursePar === null) return 'Course par is out of range';
+
+  const courseRating = asNum(obj.courseRating, 25, 85);
+  if (courseRating === null) return 'Course rating must be between 25 and 85';
+
+  const slopeRating = asInt(obj.slopeRating, 55, 155);
+  if (slopeRating === null) return 'Slope rating must be between 55 and 155';
+
+  const entryMode = obj.entryMode === 'detailed' || obj.entryMode === 'summary' ? obj.entryMode : null;
+  if (!entryMode) return 'Entry mode must be detailed or summary';
+
+  const notes = typeof obj.notes === 'string' ? obj.notes.slice(0, 500) : '';
+
+  if (entryMode === 'detailed') {
+    if (!Array.isArray(obj.holes) || obj.holes.length !== holeCount) {
+      return `Detailed rounds require exactly ${holeCount} hole entries`;
+    }
+    const validatedHoles: HoleRecord[] = [];
+    for (let i = 0; i < obj.holes.length; i++) {
+      const res = validateHole(obj.holes[i], i);
+      if (typeof res === 'string') return res;
+      validatedHoles.push(res);
+    }
+
+    const totalScore = validatedHoles.reduce((sum, h) => sum + h.strokes, 0);
+    const totalPutts = validatedHoles.reduce((sum, h) => sum + h.putts, 0);
+    const totalPenalties = validatedHoles.reduce((sum, h) => sum + h.penalties, 0);
+    const computedPar = validatedHoles.reduce((sum, h) => sum + h.par, 0);
+    const fairwaysPossible = validatedHoles.filter((h) => h.par !== 3).length;
+    const fairwaysHit = validatedHoles.filter((h) => h.par !== 3 && h.fairway === 'hit').length;
+    const greensHit = validatedHoles.filter((h) => h.gir).length;
+
+    return {
+      courseId,
+      courseName: obj.courseName.trim(),
+      teeName: teeName || 'White',
+      playedAt: obj.playedAt,
+      holeCount,
+      courseRating,
+      slopeRating,
+      coursePar: computedPar,
+      entryMode: 'detailed',
+      totalScore,
+      totalPutts,
+      totalPenalties,
+      fairwaysHit,
+      fairwaysPossible,
+      greensHit,
+      notes,
+      holes: validatedHoles,
+    };
+  }
+
+  const totalScore = asInt(obj.totalScore, holeCount, holeCount * 10);
+  if (totalScore === null) return 'Total score is out of range';
+
+  const totalPenalties = asInt(obj.totalPenalties ?? 0, 0, totalScore);
+  if (totalPenalties === null) return 'Total penalties must be between 0 and total score';
+
+  let totalPutts: number | null = null;
+  if (obj.totalPutts !== null && obj.totalPutts !== undefined) {
+    totalPutts = asInt(obj.totalPutts, 0, totalScore);
+    if (totalPutts === null) return 'Total putts is out of range';
+  }
+
+  let fairwaysPossible: number | null = null;
+  let fairwaysHit: number | null = null;
+  if (obj.fairwaysHit !== null && obj.fairwaysHit !== undefined) {
+    const maxFairways = holeCount === 9 ? 9 : 18;
+    const parsedPossible = asInt(obj.fairwaysPossible ?? (holeCount === 9 ? 7 : 14), 1, maxFairways);
+    if (parsedPossible === null) return 'Fairways possible is out of range';
+    const parsedHit = asInt(obj.fairwaysHit, 0, parsedPossible);
+    if (parsedHit === null) return 'Fairways hit cannot exceed fairways possible';
+    fairwaysPossible = parsedPossible;
+    fairwaysHit = parsedHit;
+  }
+
+  let greensHit: number | null = null;
+  if (obj.greensHit !== null && obj.greensHit !== undefined) {
+    greensHit = asInt(obj.greensHit, 0, holeCount);
+    if (greensHit === null) return `Greens hit must be between 0 and ${holeCount}`;
+  }
+
+  return {
+    courseId,
+    courseName: obj.courseName.trim(),
+    teeName: teeName || 'White',
+    playedAt: obj.playedAt,
+    holeCount,
+    courseRating,
+    slopeRating,
+    coursePar,
+    entryMode: 'summary',
+    totalScore,
+    totalPutts,
+    totalPenalties,
+    fairwaysHit,
+    fairwaysPossible,
+    greensHit,
+    notes,
+    holes: [],
+  };
+}
+
+function validateCoursePayload(body: unknown): CourseTemplatePayload | string {
+  if (!body || typeof body !== 'object') return 'Request body must be a JSON object';
+  const obj = body as Record<string, unknown>;
+  if (typeof obj.name !== 'string' || obj.name.trim().length === 0 || obj.name.trim().length > 100) {
+    return 'Course name is required (1–100 characters)';
+  }
+  const teeName = typeof obj.teeName === 'string' && obj.teeName.trim() ? obj.teeName.trim().slice(0, 40) : 'White';
+  const holeCount: HoleCount | null = obj.holeCount === 9 ? 9 : obj.holeCount === 18 ? 18 : null;
+  if (!holeCount) return 'Hole count must be 9 or 18';
+
+  const courseRating = asNum(obj.courseRating, 25, 85);
+  if (courseRating === null) return 'Course rating must be between 25 and 85';
+
+  const slopeRating = asInt(obj.slopeRating, 55, 155);
+  if (slopeRating === null) return 'Slope rating must be between 55 and 155';
+
+  if (!Array.isArray(obj.holePars) || obj.holePars.length !== holeCount) {
+    return `Hole pars must contain ${holeCount} entries`;
+  }
+  const pars: Array<3 | 4 | 5> = [];
+  for (const val of obj.holePars) {
+    if (val !== 3 && val !== 4 && val !== 5) {
+      return 'Each hole par must be 3, 4, or 5';
+    }
+    pars.push(val);
+  }
+
+  return {
+    name: obj.name.trim(),
+    teeName,
+    holeCount,
+    courseRating,
+    slopeRating,
+    holePars: pars,
+  };
+}
+
+async function startServer() {
+  seedSampleSeason(false);
+
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, database: 'sqlite' });
+  });
+
+  app.get('/api/rounds', (_req, res) => {
+    try {
+      res.json({ rounds: listRounds() });
+    } catch (err) {
+      console.error('Failed to list rounds:', err);
+      res.status(500).json({ error: 'Failed to load rounds from SQLite database' });
+    }
+  });
+
+  app.post('/api/rounds', (req, res) => {
+    const validated = validateRoundPayload(req.body);
+    if (typeof validated === 'string') {
+      res.status(400).json({ error: validated });
+      return;
+    }
+    try {
+      const round = createRound(validated);
+      res.status(201).json({ round });
+    } catch (err) {
+      console.error('Failed to create round:', err);
+      res.status(500).json({ error: 'Failed to save round to SQLite database' });
+    }
+  });
+
+  app.put('/api/rounds/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid round ID' });
+      return;
+    }
+    const validated = validateRoundPayload(req.body);
+    if (typeof validated === 'string') {
+      res.status(400).json({ error: validated });
+      return;
+    }
+    try {
+      const updated = updateRound(id, validated);
+      if (!updated) {
+        res.status(404).json({ error: 'Round not found' });
+        return;
+      }
+      res.json({ round: updated });
+    } catch (err) {
+      console.error('Failed to update round:', err);
+      res.status(500).json({ error: 'Failed to update round in SQLite database' });
+    }
+  });
+
+  app.delete('/api/rounds/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid round ID' });
+      return;
+    }
+    try {
+      const deleted = deleteRound(id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Round not found' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      console.error('Failed to delete round:', err);
+      res.status(500).json({ error: 'Failed to delete round' });
+    }
+  });
+
+  app.delete('/api/rounds', (_req, res) => {
+    try {
+      clearAllRounds();
+      res.json({ cleared: true });
+    } catch (err) {
+      console.error('Failed to clear rounds:', err);
+      res.status(500).json({ error: 'Failed to clear rounds' });
+    }
+  });
+
+  app.post('/api/seed', (_req, res) => {
+    try {
+      const rounds = seedSampleSeason(true);
+      res.json({ rounds, courses: listCourses() });
+    } catch (err) {
+      console.error('Failed to seed sample season:', err);
+      res.status(500).json({ error: 'Failed to load sample season' });
+    }
+  });
+
+  app.get('/api/courses', (_req, res) => {
+    try {
+      res.json({ courses: listCourses() });
+    } catch (err) {
+      console.error('Failed to list courses:', err);
+      res.status(500).json({ error: 'Failed to load courses' });
+    }
+  });
+
+  app.post('/api/courses', (req, res) => {
+    const validated = validateCoursePayload(req.body);
+    if (typeof validated === 'string') {
+      res.status(400).json({ error: validated });
+      return;
+    }
+    try {
+      const course = upsertCourse(validated);
+      res.status(201).json({ course });
+    } catch (err) {
+      console.error('Failed to save course:', err);
+      res.status(500).json({ error: 'Failed to save course template' });
+    }
+  });
+
+  app.delete('/api/courses/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid course ID' });
+      return;
+    }
+    const deleteRounds = req.query.deleteRounds === 'true';
+    try {
+      const result = deleteCourse(id, deleteRounds);
+      if (!result.deleted) {
+        res.status(404).json({ error: 'Course not found' });
+        return;
+      }
+      res.json({ deleted: true, deletedRoundsCount: result.deletedRoundsCount });
+    } catch (err) {
+      console.error('Failed to delete course:', err);
+      res.status(500).json({ error: 'Failed to delete course template' });
+    }
+  });
+
+  app.post('/api/import/garmin-url', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Please enter a Garmin Connect scorecard URL.' });
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid URL format.' });
+      return;
+    }
+
+    // Strict SSRF allowlist: only HTTPS on connect.garmin.com
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== 'connect.garmin.com') {
+      res.status(400).json({
+        error: 'Only https://connect.garmin.com/ scorecard URLs are permitted.',
+      });
+      return;
+    }
+
+    const match = parsedUrl.pathname.match(
+      /\/(?:app|modern(?:\/golf)?)\/scorecards?\/([a-zA-Z0-9-]{4,64})/i,
+    );
+    const scorecardId =
+      match?.[1] ??
+      parsedUrl.searchParams.get('scorecard-ids') ??
+      parsedUrl.searchParams.get('scorecardId');
+
+    if (!scorecardId || !/^[a-zA-Z0-9-]{4,64}$/.test(scorecardId)) {
+      res.status(400).json({
+        error:
+          'Could not find a valid Garmin scorecard ID in that URL (expected /app/scorecard/<id> or /app/scorecards/<id>).',
+      });
+      return;
+    }
+
+    const candidateEndpoints = [
+      `https://connect.garmin.com/gc-api/gcs-golfcommunity/api/v2/scorecard/detail?scorecard-ids=${encodeURIComponent(scorecardId)}&include-longest-shot-distance=true`,
+      `https://connect.garmin.com/modern/proxy/gcs-golfcommunity/api/v2/scorecard/detail?scorecard-ids=${encodeURIComponent(scorecardId)}&include-longest-shot-distance=true`,
+    ];
+
+    for (const endpoint of candidateEndpoints) {
+      try {
+        const upstream = await fetch(endpoint, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(6000),
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'FairwayLedger/1.0',
+          },
+        });
+
+        if (upstream.ok) {
+          const contentType = upstream.headers.get('content-type') ?? '';
+          if (contentType.includes('application/json')) {
+            const data = (await upstream.json()) as unknown;
+            res.json({ ok: true, scorecardId, rawData: data });
+            return;
+          }
+        }
+
+        if (
+          upstream.status === 401 ||
+          upstream.status === 403 ||
+          (upstream.status >= 300 && upstream.status < 400)
+        ) {
+          res.json({
+            ok: false,
+            requiresAuth: true,
+            scorecardId,
+            message:
+              'This Garmin Connect scorecard requires your logged-in Garmin session (or setting the scorecard privacy to Everyone).',
+          });
+          return;
+        }
+      } catch {
+        // Fall through to auth guidance if upstream timed out or blocked unauthenticated request
+      }
+    }
+
+    res.json({
+      ok: false,
+      requiresAuth: true,
+      scorecardId,
+      message:
+        'Garmin Connect requires an authenticated browser session to view this scorecard.',
+    });
+  });
+
+  app.post('/api/import/rounds', (req, res) => {
+    const rawList = req.body?.rounds;
+    if (!Array.isArray(rawList) || rawList.length === 0 || rawList.length > 100) {
+      res.status(400).json({ error: 'Provide between 1 and 100 rounds to import.' });
+      return;
+    }
+
+    const validatedRounds: GolfRoundPayload[] = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const result = validateRoundPayload(rawList[i]);
+      if (typeof result === 'string') {
+        res.status(400).json({ error: `Round ${i + 1}: ${result}` });
+        return;
+      }
+      validatedRounds.push(result);
+    }
+
+    try {
+      const created = validatedRounds.map((payload) => createRound(payload));
+      res.status(201).json({ rounds: created });
+    } catch (err) {
+      console.error('Failed to batch import rounds:', err);
+      res.status(500).json({ error: 'Failed to import rounds into SQLite database' });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Fairway Ledger server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Fatal server error:', err);
+  process.exit(1);
+});

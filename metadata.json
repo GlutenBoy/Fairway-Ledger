@@ -1,0 +1,6 @@
+{
+  "name": "Fairway Ledger",
+  "description": "Track golf scores, hole-by-hole shot stats, penalty strokes, and multi-round performance progression.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

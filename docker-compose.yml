@@ -1,0 +1,16 @@
+services:
+  fairway-ledger:
+    build: .
+    container_name: fairway-ledger
+    restart: unless-stopped
+    ports:
+      - "1717:1717"
+    environment:
+      - NODE_ENV=production
+      - PORT=1717
+      - DATA_DIR=/app/data
+    volumes:
+      # On Unraid, point this to /mnt/user/appdata/fairway-ledger
+      - ./data:/app/data
+    labels:
+      net.unraid.docker.webui: "http://[IP]:[PORT:1717]/"

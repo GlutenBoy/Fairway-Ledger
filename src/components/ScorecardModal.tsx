@@ -1,0 +1,1116 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
+import type {
+  CourseTemplate,
+  EntryMode,
+  FairwayResult,
+  GolfRound,
+  GolfRoundPayload,
+  HoleCount,
+  HoleRecord,
+} from '../types/golf.ts';
+import { computeAutoGir, formatToPar } from '../utils/golfStats.ts';
+import { getScoreLabel, ScoreNotation } from './ScoreBadge.tsx';
+
+interface ScorecardModalProps {
+  isOpen: boolean;
+  initialRound: GolfRound | null;
+  courses: CourseTemplate[];
+  onClose: () => void;
+  onSave: (payload: GolfRoundPayload, editingRoundId?: number) => Promise<void>;
+  onOpenGarminImport?: () => void;
+}
+
+const PRESET_PARS: Record<string, Array<3 | 4 | 5>> = {
+  'Par 72 (Standard)': [4, 4, 3, 5, 4, 4, 3, 4, 5, 4, 5, 3, 4, 4, 4, 3, 4, 5],
+  'Par 71': [4, 4, 3, 4, 5, 4, 3, 4, 4, 4, 5, 3, 4, 4, 3, 4, 4, 5],
+  'Par 70': [4, 4, 3, 4, 4, 4, 3, 4, 5, 4, 4, 3, 4, 4, 3, 4, 4, 5],
+  'Par 36 (9H)': [4, 3, 4, 5, 4, 3, 4, 4, 5],
+};
+
+function createDefaultHoles(holeCount: HoleCount, pars?: Array<3 | 4 | 5>): HoleRecord[] {
+  const basePars =
+    pars && pars.length === holeCount
+      ? pars
+      : holeCount === 9
+        ? PRESET_PARS['Par 36 (9H)']
+        : PRESET_PARS['Par 72 (Standard)'];
+
+  return basePars.map((par, idx) => ({
+    holeNumber: idx + 1,
+    par,
+    strokes: par,
+    putts: 2,
+    penalties: 0,
+    fairway: par === 3 ? 'na' : 'hit',
+    gir: true,
+  }));
+}
+
+export function ScorecardModal({
+  isOpen,
+  initialRound,
+  courses,
+  onClose,
+  onSave,
+  onOpenGarminImport,
+}: ScorecardModalProps) {
+  const today = new Date().toISOString().slice(0, 10);
+
+  const [entryMode, setEntryMode] = useState<EntryMode>('detailed');
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('custom');
+  const [courseName, setCourseName] = useState('');
+  const [teeName, setTeeName] = useState('White');
+  const [playedAt, setPlayedAt] = useState(today);
+  const [holeCount, setHoleCount] = useState<HoleCount>(18);
+  const [courseRating, setCourseRating] = useState<string>('71.2');
+  const [slopeRating, setSlopeRating] = useState<string>('122');
+  const [notes, setNotes] = useState('');
+
+  const [holes, setHoles] = useState<HoleRecord[]>(() => createDefaultHoles(18));
+  const [activeHoleIdx, setActiveHoleIdx] = useState(0);
+  const [manualGirOverrides, setManualGirOverrides] = useState<Record<number, boolean>>({});
+
+  const [summaryPar, setSummaryPar] = useState('72');
+  const [summaryScore, setSummaryScore] = useState('84');
+  const [summaryPutts, setSummaryPutts] = useState('32');
+  const [summaryPenalties, setSummaryPenalties] = useState('1');
+  const [summaryFirHit, setSummaryFirHit] = useState('7');
+  const [summaryFirPossible, setSummaryFirPossible] = useState('14');
+  const [summaryGir, setSummaryGir] = useState('7');
+
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+    setActiveHoleIdx(0);
+
+    if (initialRound) {
+      setEntryMode(initialRound.entryMode);
+      setCourseName(initialRound.courseName);
+      setTeeName(initialRound.teeName);
+      setPlayedAt(initialRound.playedAt);
+      setHoleCount(initialRound.holeCount);
+      setCourseRating(String(initialRound.courseRating));
+      setSlopeRating(String(initialRound.slopeRating));
+      setNotes(initialRound.notes);
+
+      const matched = courses.find(
+        (c) =>
+          c.name.toLowerCase() === initialRound.courseName.toLowerCase() &&
+          c.holeCount === initialRound.holeCount,
+      );
+      setSelectedCourseId(matched ? String(matched.id) : 'custom');
+
+      if (initialRound.holes.length === initialRound.holeCount) {
+        setHoles(initialRound.holes.map((h) => ({ ...h })));
+        const overrides: Record<number, boolean> = {};
+        initialRound.holes.forEach((h) => {
+          if (h.gir !== computeAutoGir(h.par, h.strokes, h.putts)) {
+            overrides[h.holeNumber] = true;
+          }
+        });
+        setManualGirOverrides(overrides);
+      } else {
+        setHoles(createDefaultHoles(initialRound.holeCount, matched?.holePars));
+        setManualGirOverrides({});
+      }
+
+      setSummaryPar(String(initialRound.coursePar));
+      setSummaryScore(String(initialRound.totalScore));
+      setSummaryPutts(initialRound.totalPutts !== null ? String(initialRound.totalPutts) : '');
+      setSummaryPenalties(String(initialRound.totalPenalties));
+      setSummaryFirHit(
+        initialRound.fairwaysHit !== null ? String(initialRound.fairwaysHit) : '',
+      );
+      setSummaryFirPossible(
+        initialRound.fairwaysPossible !== null
+          ? String(initialRound.fairwaysPossible)
+          : initialRound.holeCount === 9
+            ? '7'
+            : '14',
+      );
+      setSummaryGir(initialRound.greensHit !== null ? String(initialRound.greensHit) : '');
+    } else {
+      const defaultCourse = courses[0];
+      setEntryMode('detailed');
+      setPlayedAt(today);
+      setNotes('');
+      setManualGirOverrides({});
+
+      if (defaultCourse) {
+        setSelectedCourseId(String(defaultCourse.id));
+        setCourseName(defaultCourse.name);
+        setTeeName(defaultCourse.teeName);
+        setHoleCount(defaultCourse.holeCount);
+        setCourseRating(String(defaultCourse.courseRating));
+        setSlopeRating(String(defaultCourse.slopeRating));
+        setHoles(createDefaultHoles(defaultCourse.holeCount, defaultCourse.holePars));
+        const totalPar = defaultCourse.holePars.reduce((s, p) => s + p, 0);
+        setSummaryPar(String(totalPar));
+        setSummaryScore(String(totalPar + 10));
+        setSummaryPutts(defaultCourse.holeCount === 9 ? '16' : '32');
+        setSummaryPenalties('1');
+        setSummaryFirPossible(String(defaultCourse.holePars.filter((p) => p !== 3).length));
+      } else {
+        setSelectedCourseId('custom');
+        setCourseName('');
+        setTeeName('White');
+        setHoleCount(18);
+        setCourseRating('72.0');
+        setSlopeRating('118');
+        setHoles(createDefaultHoles(18));
+        setSummaryPar('72');
+        setSummaryScore('84');
+        setSummaryPutts('32');
+        setSummaryPenalties('1');
+        setSummaryFirPossible('14');
+      }
+    }
+  }, [isOpen, initialRound, courses, today]);
+
+  const handleSelectSavedCourse = (value: string) => {
+    setSelectedCourseId(value);
+    if (value === 'custom') return;
+    const found = courses.find((c) => String(c.id) === value);
+    if (!found) return;
+    setCourseName(found.name);
+    setTeeName(found.teeName);
+    setHoleCount(found.holeCount);
+    setCourseRating(String(found.courseRating));
+    setSlopeRating(String(found.slopeRating));
+    setHoles(createDefaultHoles(found.holeCount, found.holePars));
+    setActiveHoleIdx(0);
+    setManualGirOverrides({});
+    const totalPar = found.holePars.reduce((s, p) => s + p, 0);
+    setSummaryPar(String(totalPar));
+    setSummaryFirPossible(String(found.holePars.filter((p) => p !== 3).length));
+  };
+
+  const handleChangeHoleCount = (nextCount: HoleCount) => {
+    setHoleCount(nextCount);
+    setActiveHoleIdx((prev) => Math.min(prev, nextCount - 1));
+    setHoles((prev) => {
+      if (nextCount === 9) {
+        return prev.slice(0, 9);
+      }
+      if (prev.length === 18) return prev;
+      const backNine = PRESET_PARS['Par 72 (Standard)'].slice(9).map((par, i) => ({
+        holeNumber: 10 + i,
+        par,
+        strokes: par,
+        putts: 2,
+        penalties: 0,
+        fairway: (par === 3 ? 'na' : 'hit') as FairwayResult,
+        gir: true,
+      }));
+      return [...prev, ...backNine];
+    });
+    if (nextCount === 9) {
+      setCourseRating((r) => (Number(r) > 45 ? '35.5' : r));
+      setSummaryPar('36');
+      setSummaryFirPossible('7');
+    } else {
+      setCourseRating((r) => (Number(r) < 45 ? '71.5' : r));
+      setSummaryPar('72');
+      setSummaryFirPossible('14');
+    }
+  };
+
+  const applyPresetPars = (presetName: string) => {
+    const preset = PRESET_PARS[presetName];
+    if (!preset) return;
+    const targetCount: HoleCount = preset.length === 9 ? 9 : 18;
+    setHoleCount(targetCount);
+    setActiveHoleIdx(0);
+    setHoles((prev) =>
+      preset.map((par, i) => {
+        const existing = prev[i];
+        const strokes = existing ? existing.strokes : par;
+        const putts = existing ? Math.min(existing.putts, strokes) : 2;
+        const penalties = existing ? Math.min(existing.penalties, strokes - putts) : 0;
+        const gir = manualGirOverrides[i + 1]
+          ? (existing?.gir ?? computeAutoGir(par, strokes, putts))
+          : computeAutoGir(par, strokes, putts);
+        return {
+          holeNumber: i + 1,
+          par,
+          strokes,
+          putts,
+          penalties,
+          fairway: par === 3 ? 'na' : existing && existing.fairway !== 'na' ? existing.fairway : 'hit',
+          gir,
+        };
+      }),
+    );
+  };
+
+  const updateHoleAt = (idx: number, updater: (prev: HoleRecord) => HoleRecord) => {
+    setHoles((prev) => prev.map((h, i) => (i === idx ? updater(h) : h)));
+  };
+
+  const handleParChange = (idx: number, newPar: 3 | 4 | 5) => {
+    updateHoleAt(idx, (h) => {
+      const gir = manualGirOverrides[h.holeNumber]
+        ? h.gir
+        : computeAutoGir(newPar, h.strokes, h.putts);
+      return {
+        ...h,
+        par: newPar,
+        fairway: newPar === 3 ? 'na' : h.fairway === 'na' ? 'hit' : h.fairway,
+        gir,
+      };
+    });
+  };
+
+  const handleStrokesDelta = (idx: number, delta: number) => {
+    updateHoleAt(idx, (h) => {
+      const minStrokes = Math.max(1, h.putts + h.penalties);
+      const nextStrokes = Math.min(20, Math.max(minStrokes, h.strokes + delta));
+      const gir = manualGirOverrides[h.holeNumber]
+        ? h.gir
+        : computeAutoGir(h.par, nextStrokes, h.putts);
+      return { ...h, strokes: nextStrokes, gir };
+    });
+  };
+
+  const handlePuttsDelta = (idx: number, delta: number) => {
+    updateHoleAt(idx, (h) => {
+      const nextPutts = Math.max(0, h.putts + delta);
+      const nextStrokes = Math.max(h.strokes, nextPutts + h.penalties, 1);
+      const gir = manualGirOverrides[h.holeNumber]
+        ? h.gir
+        : computeAutoGir(h.par, nextStrokes, nextPutts);
+      return { ...h, putts: nextPutts, strokes: nextStrokes, gir };
+    });
+  };
+
+  const handlePenaltiesDelta = (idx: number, delta: number) => {
+    updateHoleAt(idx, (h) => {
+      const nextPenalties = Math.max(0, Math.min(10, h.penalties + delta));
+      const minRequiredStrokes = Math.max(1, h.putts + nextPenalties);
+      const nextStrokes = Math.max(h.strokes, minRequiredStrokes);
+      const gir = manualGirOverrides[h.holeNumber]
+        ? h.gir
+        : computeAutoGir(h.par, nextStrokes, h.putts);
+      return { ...h, penalties: nextPenalties, strokes: nextStrokes, gir };
+    });
+  };
+
+  const handleFairwayChange = (idx: number, fairway: FairwayResult) => {
+    updateHoleAt(idx, (h) => ({ ...h, fairway }));
+  };
+
+  const handleGirToggle = (idx: number) => {
+    const hole = holes[idx];
+    if (!hole) return;
+    setManualGirOverrides((prev) => ({ ...prev, [hole.holeNumber]: true }));
+    updateHoleAt(idx, (h) => ({ ...h, gir: !h.gir }));
+  };
+
+  const totals = useMemo(() => {
+    const par = holes.reduce((s, h) => s + h.par, 0);
+    const score = holes.reduce((s, h) => s + h.strokes, 0);
+    const putts = holes.reduce((s, h) => s + h.putts, 0);
+    const penalties = holes.reduce((s, h) => s + h.penalties, 0);
+    const firOpp = holes.filter((h) => h.par !== 3).length;
+    const firHit = holes.filter((h) => h.par !== 3 && h.fairway === 'hit').length;
+    const girHit = holes.filter((h) => h.gir).length;
+    return { par, score, toPar: score - par, putts, penalties, firOpp, firHit, girHit };
+  }, [holes]);
+
+  if (!isOpen) return null;
+
+  const activeHole = holes[activeHoleIdx] ?? holes[0];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    const trimmedCourse = courseName.trim();
+    if (!trimmedCourse) {
+      setErrorMsg('Please enter a golf course name.');
+      return;
+    }
+
+    const parsedRating = Number(courseRating);
+    const parsedSlope = Number(slopeRating);
+    if (!Number.isFinite(parsedRating) || parsedRating < 25 || parsedRating > 85) {
+      setErrorMsg('Course rating must be between 25.0 and 85.0.');
+      return;
+    }
+    if (!Number.isInteger(parsedSlope) || parsedSlope < 55 || parsedSlope > 155) {
+      setErrorMsg('Slope rating must be a whole number between 55 and 155.');
+      return;
+    }
+
+    let payload: GolfRoundPayload;
+
+    if (entryMode === 'detailed') {
+      payload = {
+        courseName: trimmedCourse,
+        teeName: teeName.trim() || 'White',
+        playedAt,
+        holeCount,
+        courseRating: parsedRating,
+        slopeRating: parsedSlope,
+        coursePar: totals.par,
+        entryMode: 'detailed',
+        totalScore: totals.score,
+        totalPutts: totals.putts,
+        totalPenalties: totals.penalties,
+        fairwaysHit: totals.firHit,
+        fairwaysPossible: totals.firOpp,
+        greensHit: totals.girHit,
+        notes,
+        holes,
+      };
+    } else {
+      const sPar = Number(summaryPar);
+      const sScore = Number(summaryScore);
+      const sPen = Number(summaryPenalties || '0');
+      const sPutts = summaryPutts.trim() === '' ? null : Number(summaryPutts);
+      const sFirHit = summaryFirHit.trim() === '' ? null : Number(summaryFirHit);
+      const sFirPoss = summaryFirPossible.trim() === '' ? null : Number(summaryFirPossible);
+      const sGir = summaryGir.trim() === '' ? null : Number(summaryGir);
+
+      if (!Number.isInteger(sPar) || sPar < holeCount * 3 || sPar > holeCount * 5) {
+        setErrorMsg(`Course par must be between ${holeCount * 3} and ${holeCount * 5}.`);
+        return;
+      }
+      if (!Number.isInteger(sScore) || sScore < holeCount || sScore > holeCount * 10) {
+        setErrorMsg('Total score is out of range.');
+        return;
+      }
+      if (!Number.isInteger(sPen) || sPen < 0 || sPen > sScore) {
+        setErrorMsg('Penalty shots must be a whole number between 0 and total score.');
+        return;
+      }
+
+      payload = {
+        courseName: trimmedCourse,
+        teeName: teeName.trim() || 'White',
+        playedAt,
+        holeCount,
+        courseRating: parsedRating,
+        slopeRating: parsedSlope,
+        coursePar: sPar,
+        entryMode: 'summary',
+        totalScore: sScore,
+        totalPutts: sPutts,
+        totalPenalties: sPen,
+        fairwaysHit: sFirHit,
+        fairwaysPossible: sFirHit !== null ? (sFirPoss ?? (holeCount === 9 ? 7 : 14)) : null,
+        greensHit: sGir,
+        notes,
+        holes: [],
+      };
+    }
+
+    try {
+      setSaving(true);
+      await onSave(payload, initialRound?.id);
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save round');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="scorecard-modal-title"
+    >
+      <div className="bg-[#0D281E] border border-[#1F4A38] rounded-2xl w-full max-w-5xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden my-auto">
+        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-[#1F4A38] bg-[#0D281E] shrink-0">
+          <div>
+            <h2 id="scorecard-modal-title" className="text-lg font-semibold text-[#F5C451]">
+              {initialRound ? 'Edit Golf Round' : 'Log Golf Round'}
+            </h2>
+            <p className="text-xs text-[#B4C4BC] mt-0.5">
+              Enter hole-by-hole strokes, putts, penalty shots, fairways, and greens—saved directly to SQLite.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {!initialRound && onOpenGarminImport && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenGarminImport();
+                }}
+                className="min-h-[38px] px-3 text-xs font-medium text-[#E6ECE9] bg-[#123528] hover:bg-[#163F2F] border border-[#1F4A38] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Import from Garmin
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close scorecard"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#B4C4BC] hover:text-[#F5C451] hover:bg-[#163F2F] transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-5 bg-[#081C15]">
+          {errorMsg && (
+            <div className="px-4 py-3 rounded-lg border border-[#F87171]/40 bg-[#7F1D1D]/40 text-xs font-medium text-[#FCA5A5]">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div className="md:col-span-4">
+              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                Saved Course Template
+              </label>
+              <select
+                value={selectedCourseId}
+                onChange={(e) => handleSelectSavedCourse(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+              >
+                <option value="custom">New or Custom Course</option>
+                {courses.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name} ({c.teeName} · {c.holeCount}H)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                Course Name
+              </label>
+              <input
+                type="text"
+                required
+                value={courseName}
+                onChange={(e) => setCourseName(e.target.value)}
+                placeholder="e.g. Pebble Ridge Municipal"
+                className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Tees</label>
+              <input
+                type="text"
+                value={teeName}
+                onChange={(e) => setTeeName(e.target.value)}
+                placeholder="White"
+                className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Date Played</label>
+              <input
+                type="date"
+                required
+                value={playedAt}
+                onChange={(e) => setPlayedAt(e.target.value)}
+                className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#1F4A38]">
+            <div className="flex flex-wrap items-end gap-4">
+              <div>
+                <span className="block text-xs font-medium text-[#B4C4BC] mb-1">Format</span>
+                <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
+                  {([18, 9] as const).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => handleChangeHoleCount(cnt)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        holeCount === cnt
+                          ? 'bg-[#163F2F] text-[#F5C451] font-semibold'
+                          : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+                      }`}
+                    >
+                      {cnt} Holes
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="w-24">
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Rating</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="25"
+                  max="85"
+                  value={courseRating}
+                  onChange={(e) => setCourseRating(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                />
+              </div>
+
+              <div className="w-24">
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Slope</label>
+                <input
+                  type="number"
+                  min="55"
+                  max="155"
+                  value={slopeRating}
+                  onChange={(e) => setSlopeRating(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-[#B4C4BC] mb-1">Entry Mode</span>
+              <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('detailed')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    entryMode === 'detailed'
+                      ? 'bg-[#F5C451] text-[#081C15] font-semibold'
+                      : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+                  }`}
+                >
+                  Hole-by-Hole
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('summary')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    entryMode === 'summary'
+                      ? 'bg-[#F5C451] text-[#081C15] font-semibold'
+                      : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+                  }`}
+                >
+                  Quick Summary
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {entryMode === 'detailed' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#B4C4BC]">
+                  Select a hole below to edit stats, or tap any cell in the scorecard grid
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-[#8DA398] mr-1">Par layout:</span>
+                  {Object.keys(PRESET_PARS)
+                    .filter((key) =>
+                      holeCount === 9 ? key.includes('9H') : !key.includes('9H'),
+                    )
+                    .map((presetKey) => (
+                      <button
+                        key={presetKey}
+                        type="button"
+                        onClick={() => applyPresetPars(presetKey)}
+                        className="px-2.5 py-1 text-xs font-medium text-[#B4C4BC] hover:text-[#F5C451] bg-[#0D281E] hover:bg-[#163F2F] border border-[#1F4A38] rounded-md transition-colors cursor-pointer"
+                      >
+                        {presetKey}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-9 gap-1.5">
+                {holes.map((h, idx) => {
+                  const isActive = idx === activeHoleIdx;
+                  return (
+                    <button
+                      key={h.holeNumber}
+                      type="button"
+                      onClick={() => setActiveHoleIdx(idx)}
+                      className={`min-h-[54px] p-1.5 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                        isActive
+                          ? 'border-[#F5C451] bg-[#163F2F] ring-1 ring-[#F5C451]'
+                          : 'border-[#1F4A38] bg-[#0D281E] hover:bg-[#123528]'
+                      }`}
+                    >
+                      <span className="text-[10px] font-mono tabular-nums text-[#B4C4BC]">
+                        H{h.holeNumber} · P{h.par}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <ScoreNotation strokes={h.strokes} par={h.par} size="sm" />
+                        {h.penalties > 0 && (
+                          <span className="text-[10px] font-mono font-semibold text-[#FB923C] tabular-nums">
+                            +{h.penalties}P
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="border border-[#1F4A38] rounded-xl p-4 bg-[#0D281E]">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-4 border-b border-[#1F4A38]">
+                  <div className="flex items-center gap-3">
+                    <span className="text-base font-semibold text-[#F5C451] font-mono tabular-nums">
+                      Hole {activeHole.holeNumber}
+                    </span>
+                    <span aria-hidden="true" className="text-[#8DA398]">·</span>
+                    <span className="text-sm font-medium text-[#E6ECE9]">
+                      {getScoreLabel(activeHole.strokes, activeHole.par)}
+                    </span>
+                    {activeHole.penalties > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#8DA398]">·</span>
+                        <span className="text-xs font-medium text-[#FB923C] font-mono tabular-nums">
+                          {activeHole.penalties} penalty stroke{activeHole.penalties > 1 ? 's' : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={activeHoleIdx === 0}
+                      onClick={() => setActiveHoleIdx((i) => Math.max(0, i - 1))}
+                      className="min-h-[40px] px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-[#1F4A38] bg-[#123528] text-[#E6ECE9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeHoleIdx === holes.length - 1}
+                      onClick={() => setActiveHoleIdx((i) => Math.min(holes.length - 1, i + 1))}
+                      className="min-h-[40px] px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-[#1F4A38] bg-[#123528] text-[#E6ECE9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      Next
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+                  <div>
+                    <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">Par</span>
+                    <div className="grid grid-cols-3 gap-1 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg">
+                      {([3, 4, 5] as const).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => handleParChange(activeHoleIdx, p)}
+                          className={`min-h-[40px] text-sm font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                            activeHole.par === p
+                              ? 'bg-[#F5C451] text-[#081C15]'
+                              : 'text-[#B4C4BC] hover:bg-[#163F2F]'
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">
+                      Total Strokes
+                    </span>
+                    <div className="flex items-center justify-between bg-[#081C15] border border-[#1F4A38] rounded-lg p-1">
+                      <button
+                        type="button"
+                        aria-label="Decrease strokes"
+                        onClick={() => handleStrokesDelta(activeHoleIdx, -1)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md hover:bg-[#163F2F] text-[#E6ECE9] cursor-pointer"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <span className="text-lg font-mono font-semibold tabular-nums text-[#E6ECE9]">
+                        {activeHole.strokes}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase strokes"
+                        onClick={() => handleStrokesDelta(activeHoleIdx, 1)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md hover:bg-[#163F2F] text-[#E6ECE9] cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">Putts</span>
+                    <div className="flex items-center justify-between bg-[#081C15] border border-[#1F4A38] rounded-lg p-1">
+                      <button
+                        type="button"
+                        aria-label="Decrease putts"
+                        onClick={() => handlePuttsDelta(activeHoleIdx, -1)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md hover:bg-[#163F2F] text-[#E6ECE9] cursor-pointer"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <span className="text-lg font-mono font-semibold tabular-nums text-[#E6ECE9]">
+                        {activeHole.putts}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase putts"
+                        onClick={() => handlePuttsDelta(activeHoleIdx, 1)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md hover:bg-[#163F2F] text-[#E6ECE9] cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">
+                      Penalty Shots
+                    </span>
+                    <div
+                      className={`flex items-center justify-between border rounded-lg p-1 ${
+                        activeHole.penalties > 0
+                          ? 'bg-[#9A3412]/35 border-[#FB923C]'
+                          : 'bg-[#081C15] border-[#1F4A38]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-label="Decrease penalty shots"
+                        onClick={() => handlePenaltiesDelta(activeHoleIdx, -1)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md hover:bg-white/10 text-[#E6ECE9] cursor-pointer"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <span
+                        className={`text-lg font-mono font-semibold tabular-nums ${
+                          activeHole.penalties > 0 ? 'text-[#FB923C]' : 'text-[#E6ECE9]'
+                        }`}
+                      >
+                        {activeHole.penalties}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase penalty shots"
+                        onClick={() => handlePenaltiesDelta(activeHoleIdx, 1)}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md hover:bg-white/10 text-[#E6ECE9] cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">
+                      Fairway
+                    </span>
+                    {activeHole.par === 3 ? (
+                      <div className="min-h-[48px] flex items-center justify-center rounded-lg border border-dashed border-[#1F4A38] bg-[#081C15]/50 text-xs text-[#8DA398]">
+                        Par 3 (N/A)
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg">
+                        {(
+                          [
+                            { id: 'left', label: 'Left' },
+                            { id: 'hit', label: 'Hit' },
+                            { id: 'right', label: 'Right' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleFairwayChange(activeHoleIdx, opt.id)}
+                            className={`min-h-[40px] text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                              activeHole.fairway === opt.id
+                                ? opt.id === 'hit'
+                                  ? 'bg-[#4ADE80] text-[#081C15] font-semibold'
+                                  : 'bg-[#F5C451] text-[#081C15] font-semibold'
+                                : 'text-[#B4C4BC] hover:bg-[#163F2F]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">
+                      Green (GIR)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleGirToggle(activeHoleIdx)}
+                      className={`w-full min-h-[48px] px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        activeHole.gir
+                          ? 'bg-[#166534]/60 border-[#4ADE80] text-[#86EFAC]'
+                          : 'bg-[#081C15] border-[#1F4A38] text-[#B4C4BC] hover:text-[#E6ECE9]'
+                      }`}
+                    >
+                      {activeHole.gir ? 'GIR Hit' : 'Missed Green'}
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-[#8DA398] mt-3">
+                  Penalty shots (OB, water hazard, unplayable lie) are included in Total Strokes for the hole; incrementing Penalties or Putts adjusts Strokes automatically if needed.
+                </p>
+              </div>
+
+              <div className="overflow-x-auto border border-[#1F4A38] rounded-xl bg-[#0D281E]">
+                <table className="w-full text-xs font-mono tabular-nums border-collapse">
+                  <thead>
+                    <tr className="bg-[#123528] border-b border-[#1F4A38] text-[#B4C4BC]">
+                      <th className="py-2 px-3 text-left font-sans font-medium">Hole</th>
+                      {holes.map((h, idx) => (
+                        <th
+                          key={h.holeNumber}
+                          onClick={() => setActiveHoleIdx(idx)}
+                          className={`py-2 px-2 text-center cursor-pointer ${
+                            idx === activeHoleIdx ? 'bg-[#163F2F] text-[#F5C451] font-semibold' : ''
+                          }`}
+                        >
+                          {h.holeNumber}
+                        </th>
+                      ))}
+                      <th className="py-2 px-3 text-right font-sans font-semibold text-[#F5C451] border-l border-[#1F4A38]">
+                        Total
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-b border-[#1F4A38] text-[#B4C4BC]">
+                      <td className="py-2 px-3 font-sans font-medium">Par</td>
+                      {holes.map((h, idx) => (
+                        <td
+                          key={h.holeNumber}
+                          onClick={() => setActiveHoleIdx(idx)}
+                          className="py-2 px-2 text-center cursor-pointer"
+                        >
+                          {h.par}
+                        </td>
+                      ))}
+                      <td className="py-2 px-3 text-right font-semibold text-[#E6ECE9] border-l border-[#1F4A38]">
+                        {totals.par}
+                      </td>
+                    </tr>
+                    <tr className="border-b border-[#1F4A38]">
+                      <td className="py-2 px-3 font-sans font-medium text-[#E6ECE9]">Score</td>
+                      {holes.map((h, idx) => (
+                        <td
+                          key={h.holeNumber}
+                          onClick={() => setActiveHoleIdx(idx)}
+                          className={`py-1.5 px-1 text-center cursor-pointer ${
+                            idx === activeHoleIdx ? 'bg-[#163F2F]' : ''
+                          }`}
+                        >
+                          <ScoreNotation strokes={h.strokes} par={h.par} />
+                        </td>
+                      ))}
+                      <td className="py-2 px-3 text-right font-semibold text-[#E6ECE9] border-l border-[#1F4A38]">
+                        {totals.score} ({formatToPar(totals.toPar)})
+                      </td>
+                    </tr>
+                    <tr className="border-b border-[#1F4A38] text-[#B4C4BC]">
+                      <td className="py-2 px-3 font-sans font-medium">Putts</td>
+                      {holes.map((h, idx) => (
+                        <td
+                          key={h.holeNumber}
+                          onClick={() => setActiveHoleIdx(idx)}
+                          className="py-2 px-2 text-center cursor-pointer"
+                        >
+                          {h.putts}
+                        </td>
+                      ))}
+                      <td className="py-2 px-3 text-right font-semibold text-[#E6ECE9] border-l border-[#1F4A38]">
+                        {totals.putts}
+                      </td>
+                    </tr>
+                    <tr className="text-[#B4C4BC]">
+                      <td className="py-2 px-3 font-sans font-medium">Penalties</td>
+                      {holes.map((h, idx) => (
+                        <td
+                          key={h.holeNumber}
+                          onClick={() => setActiveHoleIdx(idx)}
+                          className={`py-2 px-2 text-center cursor-pointer ${
+                            h.penalties > 0 ? 'text-[#FB923C] font-semibold bg-[#9A3412]/30' : ''
+                          }`}
+                        >
+                          {h.penalties}
+                        </td>
+                      ))}
+                      <td
+                        className={`py-2 px-3 text-right font-semibold border-l border-[#1F4A38] ${
+                          totals.penalties > 0 ? 'text-[#FB923C]' : 'text-[#E6ECE9]'
+                        }`}
+                      >
+                        {totals.penalties}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 p-4 rounded-xl border border-[#1F4A38] bg-[#0D281E]">
+              <div>
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                  Course Par
+                </label>
+                <input
+                  type="number"
+                  required
+                  value={summaryPar}
+                  onChange={(e) => setSummaryPar(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                  Total Gross Score
+                </label>
+                <input
+                  type="number"
+                  required
+                  value={summaryScore}
+                  onChange={(e) => setSummaryScore(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                  Penalty Shots
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={summaryPenalties}
+                  onChange={(e) => setSummaryPenalties(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                  Total Putts (Optional)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={summaryPutts}
+                  onChange={(e) => setSummaryPutts(e.target.value)}
+                  placeholder="e.g. 32"
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                  Fairways Hit / Possible (Optional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    value={summaryFirHit}
+                    onChange={(e) => setSummaryFirHit(e.target.value)}
+                    placeholder="7"
+                    className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398]"
+                  />
+                  <span className="text-[#8DA398]">/</span>
+                  <input
+                    type="number"
+                    min="1"
+                    value={summaryFirPossible}
+                    onChange={(e) => setSummaryFirPossible(e.target.value)}
+                    placeholder="14"
+                    className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+                  Greens in Regulation (Optional)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={holeCount}
+                  value={summaryGir}
+                  onChange={(e) => setSummaryGir(e.target.value)}
+                  placeholder={`0–${holeCount}`}
+                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398]"
+                />
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+              Round Notes (Optional)
+            </label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              maxLength={500}
+              placeholder="Weather, club adjustments, putting feel, or takeaways..."
+              className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+            />
+          </div>
+
+          <div className="pt-4 border-t border-[#1F4A38] flex flex-wrap items-center justify-between gap-4">
+            {entryMode === 'detailed' ? (
+              <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums text-[#B4C4BC]">
+                <span>
+                  Gross:{' '}
+                  <strong className="text-[#F5C451] text-sm">
+                    {totals.score} ({formatToPar(totals.toPar)})
+                  </strong>
+                </span>
+                <span>Putts: {totals.putts}</span>
+                <span className={totals.penalties > 0 ? 'text-[#FB923C] font-semibold' : ''}>
+                  Penalties: {totals.penalties}
+                </span>
+                <span>
+                  FIR: {totals.firHit}/{totals.firOpp}
+                </span>
+                <span>
+                  GIR: {totals.girHit}/{holes.length}
+                </span>
+              </div>
+            ) : (
+              <div className="text-xs text-[#B4C4BC]">
+                Course template and round stats will be saved to SQLite.
+              </div>
+            )}
+
+            <div className="flex items-center gap-3 ml-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[40px] px-4 py-2 text-xs font-medium text-[#B4C4BC] hover:text-[#E6ECE9] border border-[#1F4A38] rounded-lg bg-[#0D281E] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[40px] px-5 py-2 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {saving ? 'Saving...' : initialRound ? 'Update Round' : 'Save Round'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
