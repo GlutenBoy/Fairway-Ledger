@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import { Pencil, Trash2, X } from 'lucide-react';
 import type { GolfRound } from '../types/golf.ts';
-import { computeRoundDifferential, formatShortDate, formatToPar } from '../utils/golfStats.ts';
+import {
+  computeRoundDifferential,
+  formatShortDate,
+  formatToPar,
+  getEffectiveCourseRating,
+} from '../utils/golfStats.ts';
 import { ScoreNotation } from './ScoreBadge.tsx';
 
 interface RoundInspectorDrawerProps {
@@ -160,7 +165,8 @@ export function RoundInspectorDrawer({
             <h2 className="text-lg font-semibold text-[#F5C451]">{round.courseName}</h2>
             <p className="text-xs text-[#B4C4BC] mt-0.5">
               {formatShortDate(round.playedAt)} ({round.playedAt}) · {round.teeName} Tees ·{' '}
-              {round.holeCount} Holes · Rating {round.courseRating} / Slope {round.slopeRating}
+              {round.holeCount} Holes · Rating {getEffectiveCourseRating(round)} / Slope{' '}
+              {round.slopeRating}
             </p>
           </div>
           <button

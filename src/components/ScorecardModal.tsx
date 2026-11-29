@@ -303,7 +303,11 @@ export function ScorecardModal({
     const chosen = selectedCourse.teeBoxes.find((tb) => tb.name === value);
     if (chosen) {
       setTeeName(chosen.name);
-      setCourseRating(String(chosen.courseRating));
+      const effectiveTeeRating =
+        holeCount === 9 && chosen.courseRating > 45
+          ? Math.round(chosen.courseRating * 5) / 10
+          : chosen.courseRating;
+      setCourseRating(String(effectiveTeeRating));
       setSlopeRating(String(chosen.slopeRating));
       const nextPars =
         chosen.holePars.length === selectedCourse.holeCount
@@ -379,11 +383,19 @@ export function ScorecardModal({
       return [...prev, ...backNine];
     });
     if (nextCount === 9) {
-      setCourseRating((r) => (Number(r) > 45 ? '35.5' : r));
+      setCourseRating((r) => {
+        const num = Number(r);
+        if (!Number.isFinite(num)) return '35.5';
+        return num > 45 ? String(Math.round(num * 5) / 10) : r;
+      });
       setSummaryPar('36');
       setSummaryFirPossible('7');
     } else {
-      setCourseRating((r) => (Number(r) < 45 ? '71.5' : r));
+      setCourseRating((r) => {
+        const num = Number(r);
+        if (!Number.isFinite(num)) return '71.5';
+        return num < 45 ? String(Math.min(85, Math.round(num * 20) / 10)) : r;
+      });
       setSummaryPar('72');
       setSummaryFirPossible('14');
     }

@@ -1161,7 +1161,7 @@ function parseSingleGarminObject(
       }
       const greensHit = parsedHoles.filter((h) => h.gir).length;
 
-      const courseRating =
+      const rawCourseRating =
         toNum(
           scorecard.courseRating ??
             scorecard.teeBoxRating ??
@@ -1169,6 +1169,10 @@ function parseSingleGarminObject(
             matchedTeeBox?.rating ??
             courseSnapshot?.courseRating,
         ) ?? coursePar;
+      const courseRating =
+        effectiveHoleCount === 9 && rawCourseRating > coursePar + 12
+          ? Math.round(rawCourseRating * 5) / 10
+          : rawCourseRating;
       const slopeRating = Math.min(
         155,
         Math.max(
@@ -1228,7 +1232,7 @@ function parseSingleGarminObject(
       ? toInt(scorecard.fairwaysPossible) ?? (holeCount === 9 ? 7 : 14)
       : null;
   const greensHit = toInt(scorecard.greensInRegulation ?? scorecard.greensHit);
-  const courseRating =
+  const rawCourseRating =
     toNum(
       scorecard.courseRating ??
         scorecard.teeBoxRating ??
@@ -1236,6 +1240,10 @@ function parseSingleGarminObject(
         matchedTeeBox?.rating ??
         courseSnapshot?.courseRating,
     ) ?? coursePar;
+  const courseRating =
+    holeCount === 9 && rawCourseRating > coursePar + 12
+      ? Math.round(rawCourseRating * 5) / 10
+      : rawCourseRating;
   const slopeRating = Math.min(
     155,
     Math.max(
@@ -1338,7 +1346,11 @@ function parseGarminCsv(text: string): ParsedGarminResult {
     const coursePar = (iPar >= 0 ? toInt(cells[iPar]) : null) ?? (holeCount === 9 ? 36 : 72);
     const totalPutts = iPutts >= 0 ? toInt(cells[iPutts]) : null;
     const totalPenalties = Math.max(0, (iPenalties >= 0 ? toInt(cells[iPenalties]) : null) ?? 0);
-    const courseRating = (iRating >= 0 ? toNum(cells[iRating]) : null) ?? coursePar;
+    const rawCourseRating = (iRating >= 0 ? toNum(cells[iRating]) : null) ?? coursePar;
+    const courseRating =
+      holeCount === 9 && rawCourseRating > coursePar + 12
+        ? Math.round(rawCourseRating * 5) / 10
+        : rawCourseRating;
     const slopeRating = Math.min(155, Math.max(55, (iSlope >= 0 ? toInt(cells[iSlope]) : null) ?? 113));
 
     rounds.push({

@@ -118,9 +118,20 @@ export interface StrokesGainedSummary {
   rounds: StrokesGainedRoundPoint[];
 }
 
+export function getEffectiveCourseRating(
+  round: Pick<GolfRound, 'holeCount' | 'courseRating' | 'coursePar'>,
+): number {
+  const rawRating = round.courseRating > 0 ? round.courseRating : round.coursePar;
+  if (round.holeCount === 9 && rawRating > round.coursePar + 12) {
+    return Math.round(rawRating * 5) / 10;
+  }
+  return rawRating;
+}
+
 export function computeRoundDifferential(round: GolfRound): number {
   const slope = round.slopeRating > 0 ? round.slopeRating : 113;
-  const rawDiff = (113 / slope) * (round.totalScore - round.courseRating);
+  const rating = getEffectiveCourseRating(round);
+  const rawDiff = (113 / slope) * (round.totalScore - rating);
   const scaled = round.holeCount === 9 ? rawDiff * 2 : rawDiff;
   return Number(scaled.toFixed(1));
 }
@@ -208,12 +219,11 @@ export interface RoundNetScoreInfo {
 
 export function computeCourseHandicap(handicapIndex: number, round: GolfRound): number {
   const slope = round.slopeRating > 0 ? round.slopeRating : 113;
-  const rawRating = round.courseRating > 0 ? round.courseRating : round.coursePar;
+  const rating = getEffectiveCourseRating(round);
   if (round.holeCount === 9) {
-    const rating9 = rawRating > round.coursePar + 12 ? rawRating * 0.5 : rawRating;
-    return Math.round((handicapIndex / 2) * (slope / 113) + (rating9 - round.coursePar));
+    return Math.round((handicapIndex / 2) * (slope / 113) + (rating - round.coursePar));
   }
-  return Math.round(handicapIndex * (slope / 113) + (rawRating - round.coursePar));
+  return Math.round(handicapIndex * (slope / 113) + (rating - round.coursePar));
 }
 
 export function computeNetScoresByRoundId(allRounds: GolfRound[]): Map<number, RoundNetScoreInfo> {
@@ -745,8 +755,7 @@ export function computeEstimatedStrokesGained(
     const factor = scaleFactor(r);
     const holeScale = r.holeCount / 18;
     const slope = r.slopeRating > 0 ? r.slopeRating : 113;
-    const rawRating = r.courseRating > 0 ? r.courseRating : r.coursePar;
-    const baseRating = r.holeCount === 9 && rawRating > r.coursePar + 12 ? rawRating * 0.5 : rawRating;
+    const baseRating = getEffectiveCourseRating(r);
     const expectedRoundScore =
       baseRating +
       (profile.targetHandicap > 0 ? profile.targetHandicap * (slope / 113) * holeScale : profile.ratingOffset18 * holeScale);

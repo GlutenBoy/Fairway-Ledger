@@ -130,6 +130,22 @@ db.prepare(`
     )
 `).run();
 
+// Fix 9-hole rounds/courses where an 18-hole course rating (e.g. 68.3) was mistakenly saved
+db.exec(`
+  UPDATE rounds
+  SET course_rating = ROUND(course_rating * 0.5, 1)
+  WHERE hole_count = 9 AND course_rating > course_par + 12;
+
+  UPDATE courses
+  SET course_rating = ROUND(course_rating * 0.5, 1)
+  WHERE hole_count = 9 AND course_rating > 48;
+
+  UPDATE course_tee_boxes
+  SET course_rating = ROUND(course_rating * 0.5, 1)
+  WHERE course_rating > 48
+    AND course_id IN (SELECT id FROM courses WHERE hole_count = 9);
+`);
+
 interface RawCourseRow {
   id: number;
   name: string;
@@ -662,6 +678,18 @@ export function upsertCourse(payload: CourseTemplatePayload): CourseTemplate {
   return getCourseById(courseId)!;
 }
 
+function normalizeCourseRatingForHoleCount(
+  courseRating: number,
+  holeCount: HoleCount,
+  coursePar?: number,
+): number {
+  const threshold = coursePar && coursePar > 0 ? coursePar + 12 : 48;
+  if (holeCount === 9 && courseRating > threshold) {
+    return Math.min(85, Math.max(25, Math.round(courseRating * 5) / 10));
+  }
+  return courseRating;
+}
+
 function resolveCourseForRound(
   input: GolfRoundPayload,
   holePars: Array<3 | 4 | 5>,
@@ -669,6 +697,11 @@ function resolveCourseForRound(
   const now = new Date().toISOString();
   const cleanName = input.courseName.trim();
   const cleanTee = input.teeName.trim() || 'White';
+  const normalizedRoundRating = normalizeCourseRatingForHoleCount(
+    input.courseRating,
+    input.holeCount,
+    input.coursePar,
+  );
 
   let matchedCourse: CourseTemplate | null = null;
 
@@ -682,10 +715,15 @@ function resolveCourseForRound(
   }
 
   if (matchedCourse) {
+    // Keep tee box rating aligned with the course's hole count (e.g. a 9H round on an 18H course)
+    const teeRatingForCourse =
+      matchedCourse.holeCount === 18 && input.holeCount === 9 && normalizedRoundRating <= 48
+        ? Math.min(85, Math.max(25, Math.round(normalizedRoundRating * 20) / 10))
+        : normalizeCourseRatingForHoleCount(normalizedRoundRating, matchedCourse.holeCount);
     ensureCourseTeeBox(
       matchedCourse.id,
       cleanTee,
-      input.courseRating,
+      teeRatingForCourse,
       input.slopeRating,
       false,
       holePars.length === matchedCourse.holeCount ? holePars : matchedCourse.holePars,
@@ -698,7 +736,7 @@ function resolveCourseForRound(
     name: cleanName,
     teeName: cleanTee,
     holeCount: input.holeCount,
-    courseRating: input.courseRating,
+    courseRating: normalizedRoundRating,
     slopeRating: input.slopeRating,
     holePars,
   });
@@ -890,7 +928,11 @@ export function createRound(payload: GolfRoundPayload): GolfRound {
         teeName: input.teeName.trim() || course.teeName || 'White',
         playedAt: input.playedAt,
         holeCount: input.holeCount,
-        courseRating: input.courseRating,
+        courseRating: normalizeCourseRatingForHoleCount(
+          input.courseRating,
+          input.holeCount,
+          input.coursePar,
+        ),
         slopeRating: input.slopeRating,
         coursePar: input.coursePar,
         entryMode: input.entryMode,
@@ -975,7 +1017,11 @@ export function updateRound(id: number, payload: GolfRoundPayload): GolfRound | 
       teeName: input.teeName.trim() || course.teeName || 'White',
       playedAt: input.playedAt,
       holeCount: input.holeCount,
-      courseRating: input.courseRating,
+      courseRating: normalizeCourseRatingForHoleCount(
+        input.courseRating,
+        input.holeCount,
+        input.coursePar,
+      ),
       slopeRating: input.slopeRating,
       coursePar: input.coursePar,
       entryMode: input.entryMode,
