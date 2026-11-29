@@ -4,12 +4,17 @@ import {
   clearAllCoursesAndRounds,
   clearAllRounds,
   createRound,
+  createUser,
   deleteCourse,
   deleteCourseTeeBox,
   deleteRound,
+  deleteUser,
+  getUserById,
   listCourses,
   listRounds,
+  listUsers,
   mergeDuplicateCourses,
+  renameUser,
   seedSampleSeason,
   updateCourseTeeBox,
   updateRound,
@@ -158,7 +163,13 @@ function validateRoundPayload(body: unknown): GolfRoundPayload | string {
     }
     const greensHit = validatedHoles.filter((h) => h.gir).length;
 
+    const userId =
+      typeof obj.userId === 'number' && Number.isInteger(obj.userId) && obj.userId > 0
+        ? obj.userId
+        : undefined;
+
     return {
+      userId,
       courseId,
       courseName: obj.courseName.trim(),
       teeName: teeName || 'White',
@@ -209,7 +220,13 @@ function validateRoundPayload(body: unknown): GolfRoundPayload | string {
     if (greensHit === null) return `Greens hit must be between 0 and ${holeCount}`;
   }
 
+  const userId =
+    typeof obj.userId === 'number' && Number.isInteger(obj.userId) && obj.userId > 0
+      ? obj.userId
+      : undefined;
+
   return {
+    userId,
     courseId,
     courseName: obj.courseName.trim(),
     teeName: teeName || 'White',
@@ -334,9 +351,88 @@ async function startServer() {
     res.json({ ok: true, database: 'sqlite' });
   });
 
-  app.get('/api/rounds', (_req, res) => {
+  const parseOptionalUserId = (raw: unknown): number | undefined | 'invalid' => {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num <= 0) return 'invalid';
+    return num;
+  };
+
+  app.get('/api/users', (_req, res) => {
     try {
-      res.json({ rounds: listRounds() });
+      res.json({ users: listUsers() });
+    } catch (err) {
+      console.error('Failed to list users:', err);
+      res.status(500).json({ error: 'Failed to load user profiles' });
+    }
+  });
+
+  app.post('/api/users', (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    try {
+      const result = createUser(name);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (err) {
+      console.error('Failed to create user:', err);
+      res.status(500).json({ error: 'Failed to create user profile' });
+    }
+  });
+
+  app.put('/api/users/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    try {
+      const result = renameUser(id, name);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Failed to rename user:', err);
+      res.status(500).json({ error: 'Failed to rename user profile' });
+    }
+  });
+
+  app.delete('/api/users/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    try {
+      const result = deleteUser(id);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Failed to delete user:', err);
+      res.status(500).json({ error: 'Failed to delete user profile' });
+    }
+  });
+
+  app.get('/api/rounds', (req, res) => {
+    const userId = parseOptionalUserId(req.query.userId);
+    if (userId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId filter' });
+      return;
+    }
+    if (userId !== undefined && !getUserById(userId)) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    try {
+      res.json({ rounds: listRounds(userId) });
     } catch (err) {
       console.error('Failed to list rounds:', err);
       res.status(500).json({ error: 'Failed to load rounds from SQLite database' });
@@ -347,6 +443,10 @@ async function startServer() {
     const validated = validateRoundPayload(req.body);
     if (typeof validated === 'string') {
       res.status(400).json({ error: validated });
+      return;
+    }
+    if (validated.userId !== undefined && !getUserById(validated.userId)) {
+      res.status(404).json({ error: 'User not found' });
       return;
     }
     try {
@@ -401,9 +501,18 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/rounds', (_req, res) => {
+  app.delete('/api/rounds', (req, res) => {
+    const userId = parseOptionalUserId(req.query.userId);
+    if (userId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId' });
+      return;
+    }
+    if (userId !== undefined && !getUserById(userId)) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
     try {
-      clearAllRounds();
+      clearAllRounds(userId);
       res.json({ cleared: true });
     } catch (err) {
       console.error('Failed to clear rounds:', err);
@@ -411,9 +520,18 @@ async function startServer() {
     }
   });
 
-  app.post('/api/seed', (_req, res) => {
+  app.post('/api/seed', (req, res) => {
+    const userId = parseOptionalUserId(req.body?.userId ?? req.query.userId);
+    if (userId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId' });
+      return;
+    }
+    if (userId !== undefined && !getUserById(userId)) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
     try {
-      const rounds = seedSampleSeason(true);
+      const rounds = seedSampleSeason(true, userId);
       res.json({ rounds, courses: listCourses() });
     } catch (err) {
       console.error('Failed to seed sample season:', err);
@@ -445,13 +563,18 @@ async function startServer() {
     }
   });
 
-  app.post('/api/courses/merge-duplicates', (_req, res) => {
+  app.post('/api/courses/merge-duplicates', (req, res) => {
+    const userId = parseOptionalUserId(req.body?.userId ?? req.query.userId);
+    if (userId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId' });
+      return;
+    }
     try {
       const result = mergeDuplicateCourses();
       res.json({
         ...result,
         courses: listCourses(),
-        rounds: listRounds(),
+        rounds: listRounds(userId),
       });
     } catch (err) {
       console.error('Failed to merge duplicate courses:', err);
@@ -544,9 +667,14 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid course ID' });
       return;
     }
+    const userId = parseOptionalUserId(req.query.userId);
+    if (userId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId' });
+      return;
+    }
     const deleteRounds = req.query.deleteRounds === 'true';
     try {
-      const result = deleteCourse(id, deleteRounds);
+      const result = deleteCourse(id, deleteRounds, userId);
       if (!result.deleted) {
         res.status(404).json({ error: 'Course not found' });
         return;
@@ -652,6 +780,16 @@ async function startServer() {
   });
 
   app.post('/api/import/rounds', (req, res) => {
+    const batchUserId = parseOptionalUserId(req.body?.userId);
+    if (batchUserId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId' });
+      return;
+    }
+    if (batchUserId !== undefined && !getUserById(batchUserId)) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
     const rawList = req.body?.rounds;
     if (!Array.isArray(rawList) || rawList.length === 0 || rawList.length > 500) {
       res.status(400).json({ error: 'Provide between 1 and 500 rounds to import.' });
@@ -665,7 +803,10 @@ async function startServer() {
         res.status(400).json({ error: `Round ${i + 1}: ${result}` });
         return;
       }
-      validatedRounds.push(result);
+      validatedRounds.push({
+        ...result,
+        userId: batchUserId ?? result.userId,
+      });
     }
 
     try {

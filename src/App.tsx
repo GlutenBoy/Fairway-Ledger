@@ -5,12 +5,16 @@ import {
   clearCoursesApi,
   clearRoundsApi,
   createRoundApi,
+  createUserApi,
   deleteCourseApi,
   deleteCourseTeeBoxApi,
   deleteRoundApi,
+  deleteUserApi,
   fetchCourses,
   fetchRounds,
+  fetchUsers,
   mergeDuplicateCoursesApi,
+  renameUserApi,
   saveCourseApi,
   seedSeasonApi,
   updateCourseTeeBoxApi,
@@ -23,6 +27,7 @@ import { RoundInspectorDrawer } from './components/RoundInspectorDrawer.tsx';
 import { RoundLedgerTable } from './components/RoundLedgerTable.tsx';
 import { ScorecardModal } from './components/ScorecardModal.tsx';
 import { TrendChart } from './components/TrendChart.tsx';
+import { UserSwitcher } from './components/UserSwitcher.tsx';
 import type {
   CourseTeeBox,
   CourseTeeBoxPayload,
@@ -30,6 +35,7 @@ import type {
   CourseTemplatePayload,
   GolfRound,
   GolfRoundPayload,
+  UserProfile,
 } from './types/golf.ts';
 import {
   computePerformanceAnalytics,
@@ -37,12 +43,16 @@ import {
   formatToPar,
 } from './utils/golfStats.ts';
 
+const ACTIVE_USER_STORAGE_KEY = 'fairway_ledger_active_user_id';
+
 type NavTab = 'overview' | 'rounds' | 'analytics' | 'courses';
 type TimeWindow = '5' | '10' | 'all';
 type HoleFilter = 'all' | '18' | '9';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [activeUserId, setActiveUserId] = useState<number | null>(null);
   const [rounds, setRounds] = useState<GolfRound[]>([]);
   const [courses, setCourses] = useState<CourseTemplate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -58,6 +68,11 @@ export default function App() {
   const [editingRound, setEditingRound] = useState<GolfRound | null>(null);
   const [inspectedRoundId, setInspectedRoundId] = useState<number | null>(null);
 
+  const activeUser = useMemo(
+    () => users.find((u) => u.id === activeUserId) ?? users[0] ?? null,
+    [users, activeUserId],
+  );
+
   const showToast = useCallback((message: string) => {
     setToastMsg(message);
     window.setTimeout(() => {
@@ -65,13 +80,41 @@ export default function App() {
     }, 3200);
   }, []);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (preferredUserId?: number) => {
     try {
       setLoading(true);
       setErrorMsg(null);
-      const [loadedRounds, loadedCourses] = await Promise.all([fetchRounds(), fetchCourses()]);
-      setRounds(loadedRounds);
+      const [loadedUsers, loadedCourses] = await Promise.all([fetchUsers(), fetchCourses()]);
+      setUsers(loadedUsers);
       setCourses(loadedCourses);
+
+      let storedId: number | null = null;
+      try {
+        const raw = window.localStorage.getItem(ACTIVE_USER_STORAGE_KEY);
+        if (raw) {
+          const parsed = Number(raw);
+          if (Number.isInteger(parsed) && parsed > 0) storedId = parsed;
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+
+      const candidateId = preferredUserId ?? storedId;
+      const resolvedUser =
+        loadedUsers.find((u) => u.id === candidateId) ?? loadedUsers[0] ?? null;
+      const nextUserId = resolvedUser ? resolvedUser.id : null;
+      setActiveUserId(nextUserId);
+      if (nextUserId !== null) {
+        try {
+          window.localStorage.setItem(ACTIVE_USER_STORAGE_KEY, String(nextUserId));
+        } catch {
+          // Ignore storage restrictions
+        }
+        const loadedRounds = await fetchRounds(nextUserId);
+        setRounds(loadedRounds);
+      } else {
+        setRounds([]);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to connect to SQLite database');
     } finally {
@@ -82,6 +125,88 @@ export default function App() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handleSelectUser = useCallback(
+    async (userId: number) => {
+      if (userId === activeUserId) return;
+      setActiveUserId(userId);
+      setInspectedRoundId(null);
+      setEditingRound(null);
+      setCourseFilter('all');
+      try {
+        window.localStorage.setItem(ACTIVE_USER_STORAGE_KEY, String(userId));
+      } catch {
+        // Ignore storage restrictions
+      }
+      try {
+        setLoading(true);
+        setErrorMsg(null);
+        const loadedRounds = await fetchRounds(userId);
+        setRounds(loadedRounds);
+        const target = users.find((u) => u.id === userId);
+        if (target) {
+          showToast(`Switched to ${target.name}`);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load player rounds');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeUserId, users, showToast],
+  );
+
+  const handleCreateUser = async (name: string): Promise<UserProfile> => {
+    const created = await createUserApi(name);
+    const updatedUsers = await fetchUsers();
+    setUsers(updatedUsers);
+    setActiveUserId(created.id);
+    setInspectedRoundId(null);
+    setEditingRound(null);
+    setCourseFilter('all');
+    try {
+      window.localStorage.setItem(ACTIVE_USER_STORAGE_KEY, String(created.id));
+    } catch {
+      // Ignore storage restrictions
+    }
+    const loadedRounds = await fetchRounds(created.id);
+    setRounds(loadedRounds);
+    showToast(`Created and switched to ${created.name}`);
+    return created;
+  };
+
+  const handleRenameUser = async (id: number, name: string): Promise<UserProfile> => {
+    const updated = await renameUserApi(id, name);
+    setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+    showToast(`Renamed profile to ${updated.name}`);
+    return updated;
+  };
+
+  const handleDeleteUser = async (id: number): Promise<void> => {
+    const target = users.find((u) => u.id === id);
+    await deleteUserApi(id);
+    const updatedUsers = await fetchUsers();
+    setUsers(updatedUsers);
+    if (activeUserId === id) {
+      const fallback = updatedUsers[0] ?? null;
+      setActiveUserId(fallback?.id ?? null);
+      setInspectedRoundId(null);
+      setEditingRound(null);
+      setCourseFilter('all');
+      if (fallback) {
+        try {
+          window.localStorage.setItem(ACTIVE_USER_STORAGE_KEY, String(fallback.id));
+        } catch {
+          // Ignore storage restrictions
+        }
+        const loadedRounds = await fetchRounds(fallback.id);
+        setRounds(loadedRounds);
+      } else {
+        setRounds([]);
+      }
+    }
+    showToast(target ? `Deleted profile ${target.name}` : 'Deleted profile');
+  };
 
   const uniqueCourseNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -143,21 +268,32 @@ export default function App() {
   };
 
   const handleSaveRound = async (payload: GolfRoundPayload, editingId?: number) => {
+    const scopedPayload: GolfRoundPayload = {
+      ...payload,
+      userId: activeUser?.id ?? payload.userId,
+    };
     if (editingId) {
-      await updateRoundApi(editingId, payload);
+      await updateRoundApi(editingId, scopedPayload);
       showToast('Round updated in SQLite');
     } else {
-      await createRoundApi(payload);
-      showToast('Round saved to SQLite');
+      await createRoundApi(scopedPayload);
+      showToast(activeUser ? `Round saved for ${activeUser.name}` : 'Round saved to SQLite');
     }
-    const [updatedRounds, updatedCourses] = await Promise.all([fetchRounds(), fetchCourses()]);
+    const [updatedRounds, updatedCourses, updatedUsers] = await Promise.all([
+      fetchRounds(activeUser?.id),
+      fetchCourses(),
+      fetchUsers(),
+    ]);
     setRounds(updatedRounds);
     setCourses(updatedCourses);
+    setUsers(updatedUsers);
   };
 
   const handleDeleteRound = async (id: number) => {
     await deleteRoundApi(id);
     setRounds((prev) => prev.filter((r) => r.id !== id));
+    const updatedUsers = await fetchUsers();
+    setUsers(updatedUsers);
     showToast('Round deleted');
   };
 
@@ -199,11 +335,15 @@ export default function App() {
   };
 
   const handleDeleteCourse = async (id: number, deleteRounds: boolean) => {
-    const res = await deleteCourseApi(id, deleteRounds);
+    const res = await deleteCourseApi(id, deleteRounds, activeUser?.id);
     setCourses((prev) => prev.filter((c) => c.id !== id));
     if (deleteRounds && res.deletedRoundsCount > 0) {
-      const updatedRounds = await fetchRounds();
+      const [updatedRounds, updatedUsers] = await Promise.all([
+        fetchRounds(activeUser?.id),
+        fetchUsers(),
+      ]);
       setRounds(updatedRounds);
+      setUsers(updatedUsers);
       showToast(
         `Course and ${res.deletedRoundsCount} associated round${res.deletedRoundsCount === 1 ? '' : 's'} deleted`,
       );
@@ -213,7 +353,7 @@ export default function App() {
   };
 
   const handleMergeDuplicateCourses = async () => {
-    const res = await mergeDuplicateCoursesApi();
+    const res = await mergeDuplicateCoursesApi(activeUser?.id);
     setCourses(res.courses);
     setRounds(res.rounds);
     if (res.removedCourses > 0) {
@@ -226,25 +366,33 @@ export default function App() {
   };
 
   const handleReloadSampleSeason = async () => {
-    const res = await seedSeasonApi();
+    const res = await seedSeasonApi(activeUser?.id);
+    const updatedUsers = await fetchUsers();
     setRounds(res.rounds);
     setCourses(res.courses);
+    setUsers(updatedUsers);
     setTimeWindow('all');
     setHoleFilter('all');
     setCourseFilter('all');
-    showToast('Loaded 8-round sample season');
+    showToast(
+      activeUser ? `Loaded 8-round sample season for ${activeUser.name}` : 'Loaded 8-round sample season',
+    );
   };
 
   const handleClearAllRounds = async () => {
-    await clearRoundsApi();
+    await clearRoundsApi(activeUser?.id);
     setRounds([]);
-    showToast('All rounds cleared');
+    const updatedUsers = await fetchUsers();
+    setUsers(updatedUsers);
+    showToast(activeUser ? `Cleared all rounds for ${activeUser.name}` : 'All rounds cleared');
   };
 
   const handleDeleteAllCourses = async () => {
     const res = await clearCoursesApi();
+    const updatedUsers = await fetchUsers();
     setCourses([]);
     setRounds([]);
+    setUsers(updatedUsers);
     setCourseFilter('all');
     showToast(
       `Deleted ${res.deletedCoursesCount} course${res.deletedCoursesCount === 1 ? '' : 's'} and ${res.deletedRoundsCount} round${res.deletedRoundsCount === 1 ? '' : 's'}`,
@@ -252,10 +400,17 @@ export default function App() {
   };
 
   const handleGarminImported = async (importedCount: number) => {
-    const [updatedRounds, updatedCourses] = await Promise.all([fetchRounds(), fetchCourses()]);
+    const [updatedRounds, updatedCourses, updatedUsers] = await Promise.all([
+      fetchRounds(activeUser?.id),
+      fetchCourses(),
+      fetchUsers(),
+    ]);
     setRounds(updatedRounds);
     setCourses(updatedCourses);
-    showToast(`Imported ${importedCount} Garmin round${importedCount === 1 ? '' : 's'} to SQLite`);
+    setUsers(updatedUsers);
+    showToast(
+      `Imported ${importedCount} Garmin round${importedCount === 1 ? '' : 's'}${activeUser ? ` for ${activeUser.name}` : ''}`,
+    );
   };
 
   const handleSelectCourse = (course: CourseTemplate) => {
@@ -317,14 +472,22 @@ export default function App() {
             })}
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <UserSwitcher
+              users={users}
+              activeUser={activeUser}
+              onSelectUser={(id) => void handleSelectUser(id)}
+              onCreateUser={handleCreateUser}
+              onRenameUser={handleRenameUser}
+              onDeleteUser={handleDeleteUser}
+            />
             <button
               type="button"
               onClick={handleOpenNewRound}
-              className="min-h-[40px] px-4 py-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] px-3.5 sm:px-4 py-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              Log Round
+              <span className="hidden xs:inline sm:inline">Log Round</span>
             </button>
           </div>
         </div>
@@ -361,7 +524,7 @@ export default function App() {
             <span className="text-xs font-medium text-[#FCA5A5]">{errorMsg}</span>
             <button
               type="button"
-              onClick={loadData}
+              onClick={() => void loadData(activeUser?.id)}
               className="px-3 py-1.5 text-xs font-semibold text-[#FCA5A5] bg-[#0D281E] border border-[#F87171]/40 rounded-lg cursor-pointer"
             >
               Retry
@@ -380,6 +543,7 @@ export default function App() {
                     : 'Shot & Penalty Analytics'}
               </h1>
               <p className="text-xs text-[#B4C4BC] mt-0.5">
+                {activeUser ? `${activeUser.name} · ` : ''}
                 {rounds.length > 0
                   ? `${filteredRounds.length} of ${rounds.length} rounds shown · ${analytics.totalHolesPlayed} total holes tracked`
                   : 'Ready to track your first golf round'}
@@ -492,6 +656,7 @@ export default function App() {
             rounds={filteredRounds}
             allRounds={rounds}
             totalRoundsCount={rounds.length}
+            activeUserName={activeUser?.name}
             onInspectRound={(r) => setInspectedRoundId(r.id)}
             onLogRound={handleOpenNewRound}
             onImportGarmin={() => setGarminImportOpen(true)}
@@ -762,6 +927,7 @@ export default function App() {
         isOpen={scorecardOpen}
         initialRound={editingRound}
         courses={courses}
+        activeUserName={activeUser?.name}
         onClose={() => setScorecardOpen(false)}
         onSave={handleSaveRound}
         onAddTeeBox={handleAddTeeBox}
@@ -772,6 +938,8 @@ export default function App() {
         isOpen={garminImportOpen}
         existingRounds={rounds}
         courses={courses}
+        activeUserId={activeUser?.id}
+        activeUserName={activeUser?.name}
         onClose={() => setGarminImportOpen(false)}
         onImported={handleGarminImported}
       />

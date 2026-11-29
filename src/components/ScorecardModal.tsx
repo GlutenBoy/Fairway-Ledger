@@ -30,6 +30,7 @@ interface ScorecardModalProps {
   isOpen: boolean;
   initialRound: GolfRound | null;
   courses: CourseTemplate[];
+  activeUserName?: string;
   onClose: () => void;
   onSave: (payload: GolfRoundPayload, editingRoundId?: number) => Promise<void>;
   onAddTeeBox?: (
@@ -69,6 +70,7 @@ export function ScorecardModal({
   isOpen,
   initialRound,
   courses,
+  activeUserName,
   onClose,
   onSave,
   onAddTeeBox,
@@ -617,6 +619,7 @@ export function ScorecardModal({
           <div>
             <h2 id="scorecard-modal-title" className="text-lg font-semibold text-[#F5C451]">
               {initialRound ? 'Edit Golf Round' : 'Log Golf Round'}
+              {activeUserName ? ` · ${activeUserName}` : ''}
             </h2>
             <p className="text-xs text-[#B4C4BC] mt-0.5">
               Enter hole-by-hole strokes, putts, penalty shots, fairways, and greens—saved directly to SQLite.

@@ -12,6 +12,7 @@ interface RoundLedgerTableProps {
   rounds: GolfRound[];
   allRounds?: GolfRound[];
   totalRoundsCount?: number;
+  activeUserName?: string;
   compact?: boolean;
   onInspectRound: (round: GolfRound) => void;
   onLogRound?: () => void;
@@ -25,6 +26,7 @@ export function RoundLedgerTable({
   rounds,
   allRounds,
   totalRoundsCount,
+  activeUserName,
   compact = false,
   onInspectRound,
   onLogRound,
@@ -318,10 +320,11 @@ export function RoundLedgerTable({
           <div className="bg-[#0D281E] border border-[#1F4A38] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
             <div>
               <h3 id="delete-all-rounds-title" className="text-base font-semibold text-[#F5C451]">
-                Delete all {allRoundsCount} round{allRoundsCount === 1 ? '' : 's'}?
+                Delete all {allRoundsCount} round{allRoundsCount === 1 ? '' : 's'}
+                {activeUserName ? ` for ${activeUserName}` : ''}?
               </h3>
               <p className="text-xs text-[#B4C4BC] mt-1">
-                Your saved course templates and tee boxes will be kept intact.
+                Shared courses, tee boxes, and other players&apos; rounds will be kept intact.
               </p>
             </div>
 
@@ -329,6 +332,7 @@ export function RoundLedgerTable({
               This will{' '}
               <strong className="text-[#FCA5A5]">
                 permanently delete all {allRoundsCount} logged round{allRoundsCount === 1 ? '' : 's'}
+                {activeUserName ? ` for ${activeUserName}` : ''}
               </strong>{' '}
               and hole-by-hole stats from your SQLite database. This cannot be undone.
             </div>

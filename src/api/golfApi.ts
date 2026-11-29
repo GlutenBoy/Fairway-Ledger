@@ -5,6 +5,7 @@ import type {
   CourseTemplatePayload,
   GolfRound,
   GolfRoundPayload,
+  UserProfile,
 } from '../types/golf.ts';
 
 async function handleResponse<T>(res: Response): Promise<T> {
@@ -24,8 +25,44 @@ async function handleResponse<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-export async function fetchRounds(): Promise<GolfRound[]> {
-  const data = await handleResponse<{ rounds: GolfRound[] }>(await fetch('/api/rounds'));
+export async function fetchUsers(): Promise<UserProfile[]> {
+  const data = await handleResponse<{ users: UserProfile[] }>(await fetch('/api/users'));
+  return data.users;
+}
+
+export async function createUserApi(name: string): Promise<UserProfile> {
+  const data = await handleResponse<{ user: UserProfile }>(
+    await fetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  );
+  return data.user;
+}
+
+export async function renameUserApi(id: number, name: string): Promise<UserProfile> {
+  const data = await handleResponse<{ user: UserProfile }>(
+    await fetch(`/api/users/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  );
+  return data.user;
+}
+
+export async function deleteUserApi(
+  id: number,
+): Promise<{ deleted: boolean; deletedRoundsCount: number }> {
+  return handleResponse<{ deleted: boolean; deletedRoundsCount: number }>(
+    await fetch(`/api/users/${id}`, { method: 'DELETE' }),
+  );
+}
+
+export async function fetchRounds(userId?: number): Promise<GolfRound[]> {
+  const qs = typeof userId === 'number' ? `?userId=${encodeURIComponent(userId)}` : '';
+  const data = await handleResponse<{ rounds: GolfRound[] }>(await fetch(`/api/rounds${qs}`));
   return data.rounds;
 }
 
@@ -57,15 +94,22 @@ export async function deleteRoundApi(id: number): Promise<void> {
   );
 }
 
-export async function clearRoundsApi(): Promise<void> {
+export async function clearRoundsApi(userId?: number): Promise<void> {
+  const qs = typeof userId === 'number' ? `?userId=${encodeURIComponent(userId)}` : '';
   await handleResponse<{ cleared: boolean }>(
-    await fetch('/api/rounds', { method: 'DELETE' }),
+    await fetch(`/api/rounds${qs}`, { method: 'DELETE' }),
   );
 }
 
-export async function seedSeasonApi(): Promise<{ rounds: GolfRound[]; courses: CourseTemplate[] }> {
+export async function seedSeasonApi(
+  userId?: number,
+): Promise<{ rounds: GolfRound[]; courses: CourseTemplate[] }> {
   return handleResponse<{ rounds: GolfRound[]; courses: CourseTemplate[] }>(
-    await fetch('/api/seed', { method: 'POST' }),
+    await fetch('/api/seed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(typeof userId === 'number' ? { userId } : {}),
+    }),
   );
 }
 
@@ -127,15 +171,20 @@ export async function deleteCourseTeeBoxApi(
 export async function deleteCourseApi(
   id: number,
   deleteRounds = true,
+  userId?: number,
 ): Promise<{ deletedRoundsCount: number }> {
+  const params = new URLSearchParams({ deleteRounds: deleteRounds ? 'true' : 'false' });
+  if (typeof userId === 'number') {
+    params.set('userId', String(userId));
+  }
   return handleResponse<{ deleted: boolean; deletedRoundsCount: number }>(
-    await fetch(`/api/courses/${id}?deleteRounds=${deleteRounds ? 'true' : 'false'}`, {
+    await fetch(`/api/courses/${id}?${params.toString()}`, {
       method: 'DELETE',
     }),
   );
 }
 
-export async function mergeDuplicateCoursesApi(): Promise<{
+export async function mergeDuplicateCoursesApi(userId?: number): Promise<{
   mergedGroups: number;
   removedCourses: number;
   updatedRounds: number;
@@ -148,7 +197,13 @@ export async function mergeDuplicateCoursesApi(): Promise<{
     updatedRounds: number;
     courses: CourseTemplate[];
     rounds: GolfRound[];
-  }>(await fetch('/api/courses/merge-duplicates', { method: 'POST' }));
+  }>(
+    await fetch('/api/courses/merge-duplicates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(typeof userId === 'number' ? { userId } : {}),
+    }),
+  );
 }
 
 export async function clearCoursesApi(): Promise<{
@@ -183,6 +238,7 @@ export async function fetchGarminUrlApi(url: string): Promise<GarminUrlFetchResu
 export async function importRoundsBatchApi(
   rounds: GolfRoundPayload[],
   onProgress?: (importedSoFar: number, total: number) => void,
+  userId?: number,
 ): Promise<GolfRound[]> {
   const chunkSize = 50;
   const imported: GolfRound[] = [];
@@ -193,7 +249,9 @@ export async function importRoundsBatchApi(
       await fetch('/api/import/rounds', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rounds: chunk }),
+        body: JSON.stringify(
+          typeof userId === 'number' ? { userId, rounds: chunk } : { rounds: chunk },
+        ),
       }),
     );
     imported.push(...data.rounds);

@@ -16,8 +16,16 @@ export interface HoleRecord {
   gir: boolean;
 }
 
+export interface UserProfile {
+  id: number;
+  name: string;
+  roundCount: number;
+  createdAt: string;
+}
+
 export interface GolfRound {
   id: number;
+  userId: number;
   courseId: number | null;
   courseName: string;
   teeName: string;
@@ -39,6 +47,7 @@ export interface GolfRound {
 }
 
 export interface GolfRoundPayload {
+  userId?: number;
   courseId?: number | null;
   courseName: string;
   teeName: string;

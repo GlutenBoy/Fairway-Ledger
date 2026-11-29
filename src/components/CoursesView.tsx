@@ -658,7 +658,7 @@ export function CoursesView({
         <div>
           <h2 className="text-lg font-semibold text-[#F5C451]">Saved Course Library</h2>
           <p className="text-xs text-[#B4C4BC] mt-0.5">
-            Courses automatically save to SQLite when you log a round, or add templates ahead of time.
+            Shared across all player profiles. Per-tee stats show rounds played by the currently selected player.
           </p>
         </div>
 

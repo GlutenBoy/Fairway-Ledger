@@ -11,6 +11,7 @@ import type {
   GolfRoundPayload,
   HoleCount,
   HoleRecord,
+  UserProfile,
 } from '../src/types/golf.ts';
 import {
   canonicalCourseNameKey,
@@ -37,6 +38,12 @@ db.exec(`
     value TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS courses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -51,6 +58,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS rounds (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
     course_name TEXT NOT NULL,
     tee_name TEXT NOT NULL DEFAULT 'White',
@@ -99,6 +107,29 @@ const teeBoxColumns = db.prepare(`PRAGMA table_info(course_tee_boxes)`).all() as
 if (!teeBoxColumns.some((col) => col.name === 'hole_pars')) {
   db.exec(`ALTER TABLE course_tee_boxes ADD COLUMN hole_pars TEXT;`);
 }
+
+// Add user_id column to existing rounds tables if missing (idempotent)
+const roundColumns = db.prepare(`PRAGMA table_info(rounds)`).all() as Array<{ name: string }>;
+if (!roundColumns.some((col) => col.name === 'user_id')) {
+  db.exec(`ALTER TABLE rounds ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;`);
+}
+db.exec(`CREATE INDEX IF NOT EXISTS idx_rounds_user_id ON rounds(user_id);`);
+
+// Ensure at least one default user profile exists and attach any unassigned rounds to it
+function ensureDefaultUserId(): number {
+  const firstUser = db.prepare('SELECT id FROM users ORDER BY id ASC LIMIT 1').get() as
+    | { id: number }
+    | undefined;
+  if (firstUser) return firstUser.id;
+  const now = new Date().toISOString();
+  const info = db
+    .prepare('INSERT INTO users (name, created_at) VALUES (?, ?)')
+    .run('Player 1', now);
+  return Number(info.lastInsertRowid);
+}
+
+const initialDefaultUserId = ensureDefaultUserId();
+db.prepare('UPDATE rounds SET user_id = ? WHERE user_id IS NULL').run(initialDefaultUserId);
 
 // Backfill course_tee_boxes from existing courses and rounds (idempotent)
 db.exec(`
@@ -157,8 +188,16 @@ interface RawCourseRow {
   updated_at: string;
 }
 
+interface RawUserRow {
+  id: number;
+  name: string;
+  created_at: string;
+  round_count: number;
+}
+
 interface RawRoundRow {
   id: number;
+  user_id: number | null;
   course_id: number | null;
   course_name: string;
   tee_name: string;
@@ -282,6 +321,7 @@ function mapHole(row: RawHoleRow): HoleRecord {
 function mapRound(row: RawRoundRow, holes: HoleRecord[]): GolfRound {
   return {
     id: row.id,
+    userId: row.user_id ?? ensureDefaultUserId(),
     courseId: row.course_id,
     courseName: row.course_name,
     teeName: row.tee_name,
@@ -301,6 +341,130 @@ function mapRound(row: RawRoundRow, holes: HoleRecord[]): GolfRound {
     createdAt: row.created_at,
     holes,
   };
+}
+
+function mapUser(row: RawUserRow): UserProfile {
+  return {
+    id: row.id,
+    name: row.name,
+    roundCount: row.round_count ?? 0,
+    createdAt: row.created_at,
+  };
+}
+
+export function listUsers(): UserProfile[] {
+  ensureDefaultUserId();
+  const rows = db
+    .prepare(`
+      SELECT u.id, u.name, u.created_at, COUNT(r.id) as round_count
+      FROM users u
+      LEFT JOIN rounds r ON r.user_id = u.id
+      GROUP BY u.id
+      ORDER BY u.id ASC
+    `)
+    .all() as RawUserRow[];
+  return rows.map(mapUser);
+}
+
+export function getUserById(id: number): UserProfile | null {
+  const row = db
+    .prepare(`
+      SELECT u.id, u.name, u.created_at, COUNT(r.id) as round_count
+      FROM users u
+      LEFT JOIN rounds r ON r.user_id = u.id
+      WHERE u.id = ?
+      GROUP BY u.id
+    `)
+    .get(id) as RawUserRow | undefined;
+  return row ? mapUser(row) : null;
+}
+
+export function resolveValidUserId(userId?: number): number {
+  if (typeof userId === 'number' && Number.isInteger(userId) && userId > 0) {
+    const exists = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as
+      | { id: number }
+      | undefined;
+    if (exists) return exists.id;
+  }
+  return ensureDefaultUserId();
+}
+
+export function createUser(
+  name: string,
+): { user: UserProfile } | { error: string; status: number } {
+  const cleanName = name.trim();
+  if (!cleanName || cleanName.length > 60) {
+    return { error: 'User name must be between 1 and 60 characters', status: 400 };
+  }
+  const duplicate = db
+    .prepare('SELECT id FROM users WHERE LOWER(TRIM(name)) = LOWER(?)')
+    .get(cleanName) as { id: number } | undefined;
+  if (duplicate) {
+    return { error: `A user named "${cleanName}" already exists`, status: 409 };
+  }
+  const now = new Date().toISOString();
+  const info = db
+    .prepare('INSERT INTO users (name, created_at) VALUES (?, ?)')
+    .run(cleanName, now);
+  const created = getUserById(Number(info.lastInsertRowid));
+  if (!created) {
+    return { error: 'Failed to load created user', status: 500 };
+  }
+  return { user: created };
+}
+
+export function renameUser(
+  id: number,
+  name: string,
+): { user: UserProfile } | { error: string; status: number } {
+  const existing = getUserById(id);
+  if (!existing) {
+    return { error: 'User not found', status: 404 };
+  }
+  const cleanName = name.trim();
+  if (!cleanName || cleanName.length > 60) {
+    return { error: 'User name must be between 1 and 60 characters', status: 400 };
+  }
+  const duplicate = db
+    .prepare('SELECT id FROM users WHERE id != ? AND LOWER(TRIM(name)) = LOWER(?)')
+    .get(id, cleanName) as { id: number } | undefined;
+  if (duplicate) {
+    return { error: `A user named "${cleanName}" already exists`, status: 409 };
+  }
+  db.prepare('UPDATE users SET name = ? WHERE id = ?').run(cleanName, id);
+  const updated = getUserById(id);
+  if (!updated) {
+    return { error: 'Failed to load updated user', status: 500 };
+  }
+  return { user: updated };
+}
+
+export function deleteUser(
+  id: number,
+): { deleted: boolean; deletedRoundsCount: number } | { error: string; status: number } {
+  const tx = db.transaction((targetId: number) => {
+    const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId) as
+      | { id: number }
+      | undefined;
+    if (!existing) {
+      return { error: 'User not found', status: 404 };
+    }
+    const totalUsers = (
+      db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }
+    ).cnt;
+    if (totalUsers <= 1) {
+      return { error: 'At least one user profile must remain', status: 400 };
+    }
+
+    const roundsDel = db.prepare('DELETE FROM rounds WHERE user_id = ?').run(targetId);
+    const userDel = db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    return {
+      deleted: userDel.changes > 0,
+      deletedRoundsCount: roundsDel.changes,
+    };
+  });
+
+  return tx(id);
 }
 
 function listRawTeeBoxesForCourse(courseId: number): RawTeeBoxRow[] {
@@ -745,8 +909,9 @@ function resolveCourseForRound(
 export function deleteCourse(
   id: number,
   deleteAssociatedRounds = false,
+  userId?: number,
 ): { deleted: boolean; deletedRoundsCount: number } {
-  const tx = db.transaction((courseId: number, cascadeRounds: boolean) => {
+  const tx = db.transaction((courseId: number, cascadeRounds: boolean, targetUserId?: number) => {
     const course = db
       .prepare('SELECT id, name, hole_count FROM courses WHERE id = ?')
       .get(courseId) as { id: number; name: string; hole_count: number } | undefined;
@@ -757,14 +922,28 @@ export function deleteCourse(
 
     let deletedRoundsCount = 0;
     if (cascadeRounds) {
-      const roundDelInfo = db
-        .prepare(
-          `DELETE FROM rounds
-           WHERE course_id = ?
-              OR (course_id IS NULL AND LOWER(TRIM(course_name)) = LOWER(TRIM(?)) AND hole_count = ?)`,
-        )
-        .run(course.id, course.name, course.hole_count);
-      deletedRoundsCount = roundDelInfo.changes;
+      if (typeof targetUserId === 'number' && Number.isInteger(targetUserId) && targetUserId > 0) {
+        const roundDelInfo = db
+          .prepare(
+            `DELETE FROM rounds
+             WHERE user_id = ?
+               AND (
+                 course_id = ?
+                 OR (course_id IS NULL AND LOWER(TRIM(course_name)) = LOWER(TRIM(?)) AND hole_count = ?)
+               )`,
+          )
+          .run(targetUserId, course.id, course.name, course.hole_count);
+        deletedRoundsCount = roundDelInfo.changes;
+      } else {
+        const roundDelInfo = db
+          .prepare(
+            `DELETE FROM rounds
+             WHERE course_id = ?
+                OR (course_id IS NULL AND LOWER(TRIM(course_name)) = LOWER(TRIM(?)) AND hole_count = ?)`,
+          )
+          .run(course.id, course.name, course.hole_count);
+        deletedRoundsCount = roundDelInfo.changes;
+      }
     }
 
     const courseDelInfo = db.prepare('DELETE FROM courses WHERE id = ?').run(course.id);
@@ -774,7 +953,7 @@ export function deleteCourse(
     };
   });
 
-  return tx(id, deleteAssociatedRounds);
+  return tx(id, deleteAssociatedRounds, userId);
 }
 
 export function mergeDuplicateCourses(): {
@@ -857,16 +1036,29 @@ export function mergeDuplicateCourses(): {
   return tx();
 }
 
-export function listRounds(): GolfRound[] {
-  const roundRows = db
-    .prepare('SELECT * FROM rounds ORDER BY played_at DESC, id DESC')
-    .all() as RawRoundRow[];
+export function listRounds(userId?: number): GolfRound[] {
+  const roundRows = (
+    typeof userId === 'number' && Number.isInteger(userId) && userId > 0
+      ? db
+          .prepare('SELECT * FROM rounds WHERE user_id = ? ORDER BY played_at DESC, id DESC')
+          .all(userId)
+      : db.prepare('SELECT * FROM rounds ORDER BY played_at DESC, id DESC').all()
+  ) as RawRoundRow[];
 
   if (roundRows.length === 0) return [];
 
-  const holeRows = db
-    .prepare('SELECT * FROM holes ORDER BY round_id ASC, hole_number ASC')
-    .all() as RawHoleRow[];
+  const holeRows = (
+    typeof userId === 'number' && Number.isInteger(userId) && userId > 0
+      ? db
+          .prepare(
+            `SELECT h.* FROM holes h
+             JOIN rounds r ON r.id = h.round_id
+             WHERE r.user_id = ?
+             ORDER BY h.round_id ASC, h.hole_number ASC`,
+          )
+          .all(userId)
+      : db.prepare('SELECT * FROM holes ORDER BY round_id ASC, hole_number ASC').all()
+  ) as RawHoleRow[];
 
   const holesByRound = new Map<number, HoleRecord[]>();
   for (const hr of holeRows) {
@@ -907,22 +1099,24 @@ export function createRound(payload: GolfRoundPayload): GolfRound {
         : defaultHolePars(input.holeCount);
 
     const course = resolveCourseForRound(input, holePars);
+    const targetUserId = resolveValidUserId(input.userId);
 
     const roundInfo = db
       .prepare(`
         INSERT INTO rounds (
-          course_id, course_name, tee_name, played_at, hole_count,
+          user_id, course_id, course_name, tee_name, played_at, hole_count,
           course_rating, slope_rating, course_par, entry_mode,
           total_score, total_putts, total_penalties,
           fairways_hit, fairways_possible, greens_hit, notes, created_at
         ) VALUES (
-          @courseId, @courseName, @teeName, @playedAt, @holeCount,
+          @userId, @courseId, @courseName, @teeName, @playedAt, @holeCount,
           @courseRating, @slopeRating, @coursePar, @entryMode,
           @totalScore, @totalPutts, @totalPenalties,
           @fairwaysHit, @fairwaysPossible, @greensHit, @notes, @createdAt
         )
       `)
       .run({
+        userId: targetUserId,
         courseId: course.id,
         courseName: course.name,
         teeName: input.teeName.trim() || course.teeName || 'White',
@@ -1065,10 +1259,14 @@ export function deleteRound(id: number): boolean {
   return info.changes > 0;
 }
 
-export function clearAllRounds(): void {
+export function clearAllRounds(userId?: number): void {
   db.transaction(() => {
-    db.prepare('DELETE FROM holes').run();
-    db.prepare('DELETE FROM rounds').run();
+    if (typeof userId === 'number' && Number.isInteger(userId) && userId > 0) {
+      db.prepare('DELETE FROM rounds WHERE user_id = ?').run(userId);
+    } else {
+      db.prepare('DELETE FROM holes').run();
+      db.prepare('DELETE FROM rounds').run();
+    }
     db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initial_seed_done', '1')`).run();
   })();
 }
@@ -1110,7 +1308,8 @@ function buildSeedHoles(
   });
 }
 
-export function seedSampleSeason(force = false): GolfRound[] {
+export function seedSampleSeason(force = false, userId?: number): GolfRound[] {
+  const targetUserId = resolveValidUserId(userId);
   const seededFlag = db
     .prepare(`SELECT value FROM app_meta WHERE key = 'initial_seed_done'`)
     .get() as { value: string } | undefined;
@@ -1120,13 +1319,11 @@ export function seedSampleSeason(force = false): GolfRound[] {
   ).cnt;
 
   if (!force && (seededFlag?.value === '1' || existingCount > 0)) {
-    return listRounds();
+    return listRounds(targetUserId);
   }
 
   db.transaction(() => {
-    db.prepare('DELETE FROM holes').run();
-    db.prepare('DELETE FROM rounds').run();
-    db.prepare('DELETE FROM courses').run();
+    db.prepare('DELETE FROM rounds WHERE user_id = ?').run(targetUserId);
   })();
 
   const pebblePars: Array<3 | 4 | 5> = [4, 4, 3, 5, 4, 4, 3, 4, 5, 4, 5, 3, 4, 4, 4, 3, 4, 5]; // Par 72
@@ -1379,6 +1576,7 @@ export function seedSampleSeason(force = false): GolfRound[] {
     const greensHit = holes.filter((h) => h.gir).length;
 
     createRound({
+      userId: targetUserId,
       courseName: def.courseName,
       teeName: def.teeName,
       playedAt: def.playedAt,
@@ -1399,5 +1597,5 @@ export function seedSampleSeason(force = false): GolfRound[] {
   }
 
   db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initial_seed_done', '1')`).run();
-  return listRounds();
+  return listRounds(targetUserId);
 }

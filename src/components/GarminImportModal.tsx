@@ -17,6 +17,8 @@ interface GarminImportModalProps {
   isOpen: boolean;
   existingRounds: GolfRound[];
   courses: CourseTemplate[];
+  activeUserId?: number;
+  activeUserName?: string;
   onClose: () => void;
   onImported: (importedCount: number) => Promise<void>;
 }
@@ -27,6 +29,8 @@ export function GarminImportModal({
   isOpen,
   existingRounds,
   courses,
+  activeUserId,
+  activeUserName,
   onClose,
   onImported,
 }: GarminImportModalProps) {
@@ -246,9 +250,13 @@ export function GarminImportModal({
     try {
       setImporting(true);
       setImportProgress(`Importing 0 / ${selectedRounds.length}...`);
-      const saved = await importRoundsBatchApi(selectedRounds, (done, total) => {
-        setImportProgress(`Importing ${done} / ${total}...`);
-      });
+      const saved = await importRoundsBatchApi(
+        selectedRounds,
+        (done, total) => {
+          setImportProgress(`Importing ${done} / ${total}...`);
+        },
+        activeUserId,
+      );
       await onImported(saved.length);
       onClose();
     } catch (err) {
@@ -294,7 +302,7 @@ export function GarminImportModal({
         <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-[#1F4A38] bg-[#0D281E] shrink-0">
           <div>
             <h2 id="garmin-import-title" className="text-lg font-semibold text-[#F5C451]">
-              Import from Garmin Connect
+              Import from Garmin Connect{activeUserName ? ` · ${activeUserName}` : ''}
             </h2>
             <p className="text-xs text-[#B4C4BC] mt-0.5">
               Batch export all your Garmin golf rounds to JSON or import a single scorecard—no Garmin password required.
