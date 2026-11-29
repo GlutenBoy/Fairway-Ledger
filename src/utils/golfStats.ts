@@ -199,6 +199,60 @@ export function computeHandicapIndex(rounds: GolfRound[]): {
   return { current, low, delta };
 }
 
+export interface RoundNetScoreInfo {
+  netScore: number;
+  netToPar: number;
+  courseHandicap: number;
+  handicapIndexUsed: number;
+}
+
+export function computeCourseHandicap(handicapIndex: number, round: GolfRound): number {
+  const slope = round.slopeRating > 0 ? round.slopeRating : 113;
+  const rawRating = round.courseRating > 0 ? round.courseRating : round.coursePar;
+  if (round.holeCount === 9) {
+    const rating9 = rawRating > round.coursePar + 12 ? rawRating * 0.5 : rawRating;
+    return Math.round((handicapIndex / 2) * (slope / 113) + (rating9 - round.coursePar));
+  }
+  return Math.round(handicapIndex * (slope / 113) + (rawRating - round.coursePar));
+}
+
+export function computeNetScoresByRoundId(allRounds: GolfRound[]): Map<number, RoundNetScoreInfo> {
+  const map = new Map<number, RoundNetScoreInfo>();
+  if (allRounds.length < 3) return map;
+
+  const chronological = [...allRounds].sort((a, b) => {
+    const cmp = a.playedAt.localeCompare(b.playedAt);
+    return cmp !== 0 ? cmp : a.id - b.id;
+  });
+
+  const diffs = chronological.map(computeRoundDifferential);
+  const initialIndex = calcWhsIndexFromSortedAsc(diffs.slice(0, 3).sort((a, b) => a - b));
+
+  for (let i = 0; i < chronological.length; i++) {
+    const round = chronological[i];
+    let indexUsed: number | null = null;
+    if (i >= 3) {
+      const windowStart = Math.max(0, i - 20);
+      const priorDiffs = diffs.slice(windowStart, i).sort((a, b) => a - b);
+      indexUsed = calcWhsIndexFromSortedAsc(priorDiffs);
+    } else {
+      indexUsed = initialIndex;
+    }
+
+    if (indexUsed === null) continue;
+    const courseHandicap = computeCourseHandicap(indexUsed, round);
+    const netScore = round.totalScore - courseHandicap;
+    map.set(round.id, {
+      netScore,
+      netToPar: netScore - round.coursePar,
+      courseHandicap,
+      handicapIndexUsed: indexUsed,
+    });
+  }
+
+  return map;
+}
+
 export function formatToPar(diff: number): string {
   if (diff === 0) return 'E';
   return diff > 0 ? `+${diff}` : `${diff}`;
@@ -212,6 +266,16 @@ export function formatShortDate(isoDate: string): string {
   const day = Number(parts[2]);
   const date = new Date(year, month, day);
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatDateWithYear(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]) - 1;
+  const day = Number(parts[2]);
+  const date = new Date(year, month, day);
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function computeAutoGir(par: 3 | 4 | 5, strokes: number, putts: number): boolean {

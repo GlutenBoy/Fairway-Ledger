@@ -2,17 +2,23 @@ import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
+  clearAllCoursesAndRounds,
   clearAllRounds,
   createRound,
   deleteCourse,
+  deleteCourseTeeBox,
   deleteRound,
   listCourses,
   listRounds,
+  mergeDuplicateCourses,
   seedSampleSeason,
+  updateCourseTeeBox,
   updateRound,
   upsertCourse,
+  upsertCourseTeeBox,
 } from './server/db.ts';
 import type {
+  CourseTeeBoxPayload,
   CourseTemplatePayload,
   FairwayResult,
   GolfRoundPayload,
@@ -130,8 +136,27 @@ function validateRoundPayload(body: unknown): GolfRoundPayload | string {
     const totalPutts = validatedHoles.reduce((sum, h) => sum + h.putts, 0);
     const totalPenalties = validatedHoles.reduce((sum, h) => sum + h.penalties, 0);
     const computedPar = validatedHoles.reduce((sum, h) => sum + h.par, 0);
-    const fairwaysPossible = validatedHoles.filter((h) => h.par !== 3).length;
-    const fairwaysHit = validatedHoles.filter((h) => h.par !== 3 && h.fairway === 'hit').length;
+    const trackedFairwayHoles = validatedHoles.filter((h) => h.par !== 3 && h.fairway !== 'na');
+    let fairwaysPossible: number | null =
+      trackedFairwayHoles.length > 0 ? trackedFairwayHoles.length : null;
+    let fairwaysHit: number | null =
+      trackedFairwayHoles.length > 0
+        ? trackedFairwayHoles.filter((h) => h.fairway === 'hit').length
+        : null;
+    if (fairwaysHit === null && obj.fairwaysHit !== null && obj.fairwaysHit !== undefined) {
+      const par45Count = validatedHoles.filter((h) => h.par !== 3).length;
+      const maxFairways = Math.max(par45Count, holeCount === 9 ? 9 : 18);
+      const parsedPossible = asInt(
+        obj.fairwaysPossible ?? (par45Count > 0 ? par45Count : holeCount === 9 ? 7 : 14),
+        1,
+        maxFairways,
+      );
+      const parsedHit = parsedPossible !== null ? asInt(obj.fairwaysHit, 0, parsedPossible) : null;
+      if (parsedPossible !== null && parsedHit !== null) {
+        fairwaysPossible = parsedPossible;
+        fairwaysHit = parsedHit;
+      }
+    }
     const greensHit = validatedHoles.filter((h) => h.gir).length;
 
     return {
@@ -206,6 +231,51 @@ function validateRoundPayload(body: unknown): GolfRoundPayload | string {
   };
 }
 
+function validateTeeBoxPayload(
+  body: unknown,
+  expectedHoleCount?: HoleCount,
+): CourseTeeBoxPayload | string {
+  if (!body || typeof body !== 'object') return 'Tee box must be a JSON object';
+  const obj = body as Record<string, unknown>;
+  if (typeof obj.name !== 'string' || obj.name.trim().length === 0 || obj.name.trim().length > 40) {
+    return 'Tee box name is required (1–40 characters)';
+  }
+  const courseRating = asNum(obj.courseRating, 25, 85);
+  if (courseRating === null) return 'Course rating must be between 25 and 85';
+
+  const slopeRating = asInt(obj.slopeRating, 55, 155);
+  if (slopeRating === null) return 'Slope rating must be between 55 and 155';
+
+  let holePars: Array<3 | 4 | 5> | undefined;
+  if (obj.holePars !== undefined) {
+    if (!Array.isArray(obj.holePars)) {
+      return 'Tee box hole pars must be an array';
+    }
+    if (expectedHoleCount !== undefined) {
+      if (obj.holePars.length !== expectedHoleCount) {
+        return `Tee box hole pars must contain ${expectedHoleCount} entries`;
+      }
+    } else if (obj.holePars.length !== 9 && obj.holePars.length !== 18) {
+      return 'Tee box hole pars must contain 9 or 18 entries';
+    }
+    const parsed: Array<3 | 4 | 5> = [];
+    for (const val of obj.holePars) {
+      if (val !== 3 && val !== 4 && val !== 5) {
+        return 'Each hole par must be 3, 4, or 5';
+      }
+      parsed.push(val);
+    }
+    holePars = parsed;
+  }
+
+  return {
+    name: obj.name.trim(),
+    courseRating,
+    slopeRating,
+    holePars,
+  };
+}
+
 function validateCoursePayload(body: unknown): CourseTemplatePayload | string {
   if (!body || typeof body !== 'object') return 'Request body must be a JSON object';
   const obj = body as Record<string, unknown>;
@@ -233,6 +303,17 @@ function validateCoursePayload(body: unknown): CourseTemplatePayload | string {
     pars.push(val);
   }
 
+  let teeBoxes: CourseTeeBoxPayload[] | undefined;
+  if (Array.isArray(obj.teeBoxes) && obj.teeBoxes.length > 0) {
+    if (obj.teeBoxes.length > 20) return 'Maximum 20 tee boxes per course';
+    teeBoxes = [];
+    for (const rawTb of obj.teeBoxes) {
+      const res = validateTeeBoxPayload(rawTb, holeCount);
+      if (typeof res === 'string') return res;
+      teeBoxes.push(res);
+    }
+  }
+
   return {
     name: obj.name.trim(),
     teeName,
@@ -240,6 +321,7 @@ function validateCoursePayload(body: unknown): CourseTemplatePayload | string {
     courseRating,
     slopeRating,
     holePars: pars,
+    teeBoxes,
   };
 }
 
@@ -247,7 +329,7 @@ async function startServer() {
   seedSampleSeason(false);
 
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, database: 'sqlite' });
@@ -361,6 +443,99 @@ async function startServer() {
     } catch (err) {
       console.error('Failed to save course:', err);
       res.status(500).json({ error: 'Failed to save course template' });
+    }
+  });
+
+  app.post('/api/courses/merge-duplicates', (_req, res) => {
+    try {
+      const result = mergeDuplicateCourses();
+      res.json({
+        ...result,
+        courses: listCourses(),
+        rounds: listRounds(),
+      });
+    } catch (err) {
+      console.error('Failed to merge duplicate courses:', err);
+      res.status(500).json({ error: 'Failed to merge duplicate courses' });
+    }
+  });
+
+  app.delete('/api/courses', (_req, res) => {
+    try {
+      const result = clearAllCoursesAndRounds();
+      res.json({ deleted: true, ...result });
+    } catch (err) {
+      console.error('Failed to delete all courses:', err);
+      res.status(500).json({ error: 'Failed to delete all courses' });
+    }
+  });
+
+  app.post('/api/courses/:id/tee-boxes', (req, res) => {
+    const courseId = Number(req.params.id);
+    if (!Number.isInteger(courseId) || courseId <= 0) {
+      res.status(400).json({ error: 'Invalid course ID' });
+      return;
+    }
+    const validated = validateTeeBoxPayload(req.body);
+    if (typeof validated === 'string') {
+      res.status(400).json({ error: validated });
+      return;
+    }
+    try {
+      const result = upsertCourseTeeBox(courseId, validated);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (err) {
+      console.error('Failed to add course tee box:', err);
+      res.status(500).json({ error: 'Failed to save course tee box' });
+    }
+  });
+
+  app.put('/api/courses/:id/tee-boxes/:teeBoxId', (req, res) => {
+    const courseId = Number(req.params.id);
+    const teeBoxId = Number(req.params.teeBoxId);
+    if (!Number.isInteger(courseId) || courseId <= 0 || !Number.isInteger(teeBoxId) || teeBoxId <= 0) {
+      res.status(400).json({ error: 'Invalid course or tee box ID' });
+      return;
+    }
+    const validated = validateTeeBoxPayload(req.body);
+    if (typeof validated === 'string') {
+      res.status(400).json({ error: validated });
+      return;
+    }
+    try {
+      const result = updateCourseTeeBox(courseId, teeBoxId, validated);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Failed to update course tee box:', err);
+      res.status(500).json({ error: 'Failed to update course tee box' });
+    }
+  });
+
+  app.delete('/api/courses/:id/tee-boxes/:teeBoxId', (req, res) => {
+    const courseId = Number(req.params.id);
+    const teeBoxId = Number(req.params.teeBoxId);
+    if (!Number.isInteger(courseId) || courseId <= 0 || !Number.isInteger(teeBoxId) || teeBoxId <= 0) {
+      res.status(400).json({ error: 'Invalid course or tee box ID' });
+      return;
+    }
+    try {
+      const result = deleteCourseTeeBox(courseId, teeBoxId);
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Failed to delete course tee box:', err);
+      res.status(500).json({ error: 'Failed to delete course tee box' });
     }
   });
 
@@ -479,8 +654,8 @@ async function startServer() {
 
   app.post('/api/import/rounds', (req, res) => {
     const rawList = req.body?.rounds;
-    if (!Array.isArray(rawList) || rawList.length === 0 || rawList.length > 100) {
-      res.status(400).json({ error: 'Provide between 1 and 100 rounds to import.' });
+    if (!Array.isArray(rawList) || rawList.length === 0 || rawList.length > 500) {
+      res.status(400).json({ error: 'Provide between 1 and 500 rounds to import.' });
       return;
     }
 

@@ -246,7 +246,7 @@ export function buildGarminConsoleSnippet(scorecardId?: string | null): string {
         const sc = (it.scorecard && typeof it.scorecard === 'object') ? it.scorecard : it;
         const scId = sc.id ?? sc.scorecardId ?? it.id;
         const sumMatch = scId !== undefined && scId !== null ? summaryMap.get(String(scId)) : null;
-        if (sumMatch && !it.scorecardSummary) it.scorecardSummary = sumMatch;
+        if (sumMatch && sumMatch !== it && !it.scorecardSummary) it.scorecardSummary = { ...sumMatch };
 
         const snapId = sc.courseSnapshotId ?? sc.courseGlobalId;
         if (snapId !== undefined && snapId !== null && !it.courseSnapshot) {
@@ -261,13 +261,14 @@ export function buildGarminConsoleSnippet(scorecardId?: string | null): string {
               const fetchedSnap = await tryFetchJson(cp + '/snapshot/' + encodeURIComponent(String(snapId)), false)
                 || await tryFetchJson(cp + '/' + encodeURIComponent(String(snapId)), false);
               if (fetchedSnap && (fetchedSnap.name || fetchedSnap.courseName || fetchedSnap.holePars)) {
+                topSnapshots.set(String(snapId), fetchedSnap);
                 indexSnap(fetchedSnap);
                 break;
               }
             }
           }
           const matchedSnap = topSnapshots.get(String(snapId));
-          if (matchedSnap) it.courseSnapshot = matchedSnap;
+          if (matchedSnap && matchedSnap !== it) it.courseSnapshot = { ...matchedSnap };
         }
 
         if (!getName(it) && targetId && items.length === 1) {
@@ -280,7 +281,25 @@ export function buildGarminConsoleSnippet(scorecardId?: string | null): string {
     }
   } catch {}
 
-  const json = JSON.stringify(data, null, 2);
+  const decycle = (val, stack = new WeakSet()) => {
+    if (!val || typeof val !== 'object') return val;
+    if (stack.has(val)) return undefined;
+    stack.add(val);
+    let out;
+    if (Array.isArray(val)) {
+      out = val.map((v) => decycle(v, stack)).filter((v) => v !== undefined);
+    } else {
+      out = {};
+      for (const [k, v] of Object.entries(val)) {
+        const clean = decycle(v, stack);
+        if (clean !== undefined) out[k] = clean;
+      }
+    }
+    stack.delete(val);
+    return out;
+  };
+
+  const json = JSON.stringify(decycle(data), null, 2);
   window.__garminScorecardJson = json;
   console.log(json);
 
@@ -381,6 +400,425 @@ export function buildGarminConsoleSnippet(scorecardId?: string | null): string {
 })();`;
 }
 
+export function buildGarminBatchConsoleSnippet(): string {
+  return `(async () => {
+  if (!location.hostname.endsWith('garmin.com')) {
+    console.error('Run this script inside your logged-in connect.garmin.com browser tab.');
+    return;
+  }
+
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+  let token = '';
+  try {
+    const raw = localStorage.getItem('token');
+    if (raw) token = JSON.parse(raw).access_token || '';
+  } catch {}
+
+  const backends = (window.DI_BACKENDS && typeof window.DI_BACKENDS === 'object') ? window.DI_BACKENDS : {};
+  const headerVariants = [
+    {
+      'Accept': 'application/json, text/plain, */*',
+      ...(csrf ? { 'Connect-Csrf-Token': csrf } : {}),
+      'NK': 'NT',
+    },
+  ];
+  if (token) {
+    headerVariants.push({
+      'Accept': 'application/json, text/plain, */*',
+      'Authorization': 'Bearer ' + token,
+      'DI-Backend': backends.golf || 'golf.garmin.com',
+      ...(csrf ? { 'Connect-Csrf-Token': csrf } : {}),
+      'NK': 'NT',
+    });
+    headerVariants.push({
+      'Accept': 'application/json, text/plain, */*',
+      'Authorization': 'Bearer ' + token,
+      'DI-Backend': backends.gcapi || 'connectapi.garmin.com',
+      ...(csrf ? { 'Connect-Csrf-Token': csrf } : {}),
+      'NK': 'NT',
+    });
+  }
+
+  const oldBar = document.getElementById('fairway-ledger-bar');
+  if (oldBar) oldBar.remove();
+
+  const bar = document.createElement('div');
+  bar.id = 'fairway-ledger-bar';
+  Object.assign(bar.style, {
+    position: 'fixed',
+    top: '16px',
+    right: '16px',
+    zIndex: '2147483647',
+    background: '#081C15',
+    color: '#E6ECE9',
+    border: '1px solid #F5C451',
+    borderRadius: '12px',
+    padding: '12px 14px',
+    boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
+    fontFamily: 'system-ui, -apple-system, sans-serif',
+    fontSize: '13px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    flexWrap: 'wrap',
+    maxWidth: '92vw',
+  });
+
+  const label = document.createElement('span');
+  label.textContent = 'Fairway Ledger: Discovering Garmin rounds...';
+  Object.assign(label.style, { color: '#F5C451', fontWeight: '600' });
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = 'x';
+  Object.assign(closeBtn.style, {
+    background: 'transparent',
+    color: '#B4C4BC',
+    border: 'none',
+    fontSize: '14px',
+    cursor: 'pointer',
+    padding: '2px 6px',
+  });
+  closeBtn.onclick = () => bar.remove();
+
+  bar.append(label, closeBtn);
+  document.body.appendChild(bar);
+
+  const setStatus = (msg) => {
+    label.textContent = msg;
+  };
+
+  const prefixes = [
+    '/golf-api/gcs-golfcommunity/api/v2/scorecard',
+    '/gc-api/gcs-golfcommunity/api/v2/scorecard',
+    '/golf-api/api/v2/scorecard',
+    '/gcs-api/gcs-golfcommunity/api/v2/scorecard',
+    '/modern/proxy/gcs-golfcommunity/api/v2/scorecard',
+  ];
+
+  const coursePrefixes = [
+    '/golf-api/gcs-golfcommunity/api/v2/course',
+    '/gc-api/gcs-golfcommunity/api/v2/course',
+    '/golf-api/api/v2/course',
+    '/gcs-api/gcs-golfcommunity/api/v2/course',
+    '/modern/proxy/gcs-golfcommunity/api/v2/course',
+  ];
+
+  let activePrefix = null;
+  let activeCoursePrefix = null;
+  let activeHeaders = headerVariants[0];
+
+  const tryFetch = async (url, preferredHeaders) => {
+    const ordered = preferredHeaders
+      ? [preferredHeaders, ...headerVariants.filter((h) => h !== preferredHeaders)]
+      : headerVariants;
+    for (const headers of ordered) {
+      try {
+        const res = await fetch(url, { credentials: 'include', headers });
+        if (!res.ok) continue;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('json')) continue;
+        const parsed = await res.json();
+        return { parsed, headers };
+      } catch {}
+    }
+    return null;
+  };
+
+  const extractSummaries = (d) => {
+    if (!d) return [];
+    if (Array.isArray(d)) return d;
+    if (Array.isArray(d.scorecardSummaries)) return d.scorecardSummaries;
+    if (Array.isArray(d.summaries)) return d.summaries;
+    if (Array.isArray(d.scorecardDetails)) return d.scorecardDetails;
+    return [];
+  };
+
+  let firstPageData = null;
+  for (let i = 0; i < prefixes.length; i++) {
+    const p = prefixes[i];
+    const hit = await tryFetch(p + '/summary?per-page=10000&user-locale=en');
+    if (hit && extractSummaries(hit.parsed).length > 0) {
+      activePrefix = p;
+      activeCoursePrefix = coursePrefixes[i];
+      activeHeaders = hit.headers;
+      firstPageData = hit.parsed;
+      break;
+    }
+  }
+
+  if (!activePrefix || !firstPageData) {
+    setStatus('No Garmin rounds found (check login on connect.garmin.com).');
+    console.error('Could not fetch Garmin scorecard summary list. Ensure you are logged in on connect.garmin.com.');
+    return;
+  }
+
+  const allSummaries = [];
+  const seenIds = new Set();
+  const snapshotCache = new Map();
+
+  const indexSnap = (s) => {
+    if (!s || typeof s !== 'object') return;
+    for (const k of [s.courseSnapshotId, s.id, s.courseGlobalId]) {
+      if (k !== undefined && k !== null) snapshotCache.set(String(k), s);
+    }
+  };
+
+  const ingestSummaryPage = (pageData) => {
+    if (Array.isArray(pageData.courseSnapshots)) pageData.courseSnapshots.forEach(indexSnap);
+    else if (pageData.courseSnapshots && typeof pageData.courseSnapshots === 'object') {
+      Object.values(pageData.courseSnapshots).forEach(indexSnap);
+    }
+    const list = extractSummaries(pageData);
+    let added = 0;
+    for (const s of list) {
+      if (!s || typeof s !== 'object') continue;
+      const sc = s.scorecard && typeof s.scorecard === 'object' ? s.scorecard : s;
+      const sid = sc.id ?? sc.scorecardId ?? s.id ?? s.scorecardId;
+      if (sid === undefined || sid === null) continue;
+      const key = String(sid);
+      if (!seenIds.has(key)) {
+        seenIds.add(key);
+        allSummaries.push(s);
+        added++;
+      }
+    }
+    return { count: list.length, added };
+  };
+
+  const firstStats = ingestSummaryPage(firstPageData);
+
+  // Paginate if Garmin capped the per-page response
+  if (firstStats.count > 0 && (firstPageData.hasNextPage === true || firstStats.count === 20 || firstStats.count === 25 || firstStats.count === 50 || firstStats.count === 100)) {
+    for (let page = 2; page <= 50; page++) {
+      setStatus('Loading round index (page ' + page + ', ' + allSummaries.length + ' found)...');
+      const nextHit = await tryFetch(activePrefix + '/summary?per-page=' + firstStats.count + '&page=' + page + '&user-locale=en', activeHeaders);
+      if (!nextHit) break;
+      const stats = ingestSummaryPage(nextHit.parsed);
+      if (stats.added === 0) break;
+    }
+  }
+
+  const allIds = Array.from(seenIds);
+  const summaryById = new Map();
+  for (const s of allSummaries) {
+    const sc = s.scorecard && typeof s.scorecard === 'object' ? s.scorecard : s;
+    const sid = sc.id ?? sc.scorecardId ?? s.id ?? s.scorecardId;
+    if (sid !== undefined && sid !== null) summaryById.set(String(sid), s);
+  }
+
+  const detailById = new Map();
+  const ingestDetailPayload = (pd) => {
+    if (!pd || typeof pd !== 'object') return 0;
+    if (Array.isArray(pd.courseSnapshots)) pd.courseSnapshots.forEach(indexSnap);
+    else if (pd.courseSnapshots && typeof pd.courseSnapshots === 'object') Object.values(pd.courseSnapshots).forEach(indexSnap);
+    const dList = Array.isArray(pd.scorecardDetails)
+      ? pd.scorecardDetails
+      : Array.isArray(pd.scorecards)
+        ? pd.scorecards
+        : Array.isArray(pd)
+          ? pd
+          : pd.scorecard
+            ? [pd]
+            : [];
+    let added = 0;
+    for (const item of dList) {
+      if (!item || typeof item !== 'object') continue;
+      const sc = item.scorecard && typeof item.scorecard === 'object' ? item.scorecard : item;
+      const sid = sc.id ?? sc.scorecardId ?? item.id ?? item.scorecardId;
+      if (sid !== undefined && sid !== null) {
+        const key = String(sid);
+        if (!detailById.has(key)) added++;
+        detailById.set(key, item);
+      }
+    }
+    return added;
+  };
+
+  // Garmin rejects comma-separated scorecard-ids; try repeated params first, then fall back to per-ID requests
+  let supportsMultiParam = allIds.length > 1;
+  const chunkSize = 10;
+  if (supportsMultiParam) {
+    for (let i = 0; i < allIds.length; i += chunkSize) {
+      const chunk = allIds.slice(i, i + chunkSize);
+      setStatus('Fetching scorecard details: ' + detailById.size + ' / ' + allIds.length + '...');
+      const qs = chunk.map((id) => 'scorecard-ids=' + encodeURIComponent(id)).join('&');
+      const detailHit = await tryFetch(
+        activePrefix + '/detail?' + qs + '&include-longest-shot-distance=true',
+        activeHeaders,
+      );
+      const added = detailHit && detailHit.parsed ? ingestDetailPayload(detailHit.parsed) : 0;
+      if (i === 0 && added < chunk.length) {
+        supportsMultiParam = false;
+        break;
+      }
+    }
+  }
+
+  const missingDetailIds = allIds.filter((id) => !detailById.has(id));
+  if (missingDetailIds.length > 0) {
+    let cursor = 0;
+    let processed = allIds.length - missingDetailIds.length;
+    const concurrency = 4;
+    const worker = async () => {
+      while (cursor < missingDetailIds.length) {
+        const id = missingDetailIds[cursor++];
+        const enc = encodeURIComponent(id);
+        const detailHit =
+          (await tryFetch(activePrefix + '/detail?scorecard-ids=' + enc + '&include-longest-shot-distance=true', activeHeaders)) ||
+          (await tryFetch(activePrefix + '/detail?scorecard-ids=' + enc, activeHeaders));
+        if (detailHit && detailHit.parsed) {
+          ingestDetailPayload(detailHit.parsed);
+        }
+        processed++;
+        setStatus('Fetching full scorecards: ' + processed + ' / ' + allIds.length + ' (' + detailById.size + ' detailed)...');
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, missingDetailIds.length) }, worker));
+  }
+
+  try {
+    // Build ordered list of shallow-cloned rounds, falling back to summary record if detail was unavailable
+    const finalDetails = allIds
+      .map((id) => {
+        const raw = detailById.get(id) || summaryById.get(id);
+        return raw && typeof raw === 'object' ? { ...raw } : null;
+      })
+      .filter(Boolean);
+
+    // Fetch each unique missing course snapshot once
+    const missingSnapIds = new Set();
+    for (const item of finalDetails) {
+      const sc = item.scorecard && typeof item.scorecard === 'object' ? item.scorecard : item;
+      const snapId = sc.courseSnapshotId ?? sc.courseGlobalId ?? item.courseSnapshotId;
+      if (snapId !== undefined && snapId !== null && !item.courseSnapshot && !snapshotCache.has(String(snapId))) {
+        missingSnapIds.add(String(snapId));
+      }
+    }
+
+    const snapList = Array.from(missingSnapIds);
+    const orderedCoursePrefixes = [activeCoursePrefix, ...coursePrefixes.filter((cp) => cp !== activeCoursePrefix)].filter(Boolean);
+    for (let i = 0; i < snapList.length; i++) {
+      const snapId = snapList[i];
+      setStatus('Resolving course names: ' + (i + 1) + ' / ' + snapList.length + '...');
+      for (const cp of orderedCoursePrefixes) {
+        const snapHit = await tryFetch(cp + '/snapshot/' + encodeURIComponent(snapId), activeHeaders)
+          || await tryFetch(cp + '/' + encodeURIComponent(snapId), activeHeaders);
+        const sd = snapHit && snapHit.parsed;
+        if (sd && (sd.name || sd.courseName || sd.holePars)) {
+          snapshotCache.set(String(snapId), sd);
+          indexSnap(sd);
+          break;
+        }
+      }
+    }
+
+    for (const item of finalDetails) {
+      const sc = item.scorecard && typeof item.scorecard === 'object' ? item.scorecard : item;
+      const sid = sc.id ?? sc.scorecardId ?? item.id ?? item.scorecardId;
+      const sumMatch = sid !== undefined && sid !== null ? summaryById.get(String(sid)) : null;
+      if (sumMatch && sumMatch !== item && !item.scorecardSummary && detailById.has(String(sid))) {
+        item.scorecardSummary = { ...sumMatch };
+      }
+      const snapId = sc.courseSnapshotId ?? sc.courseGlobalId ?? item.courseSnapshotId;
+      const snapMatch = snapId !== undefined && snapId !== null ? snapshotCache.get(String(snapId)) : null;
+      if (snapMatch && snapMatch !== item && !item.courseSnapshot) {
+        item.courseSnapshot = { ...snapMatch };
+      }
+    }
+
+    const decycle = (val, stack = new WeakSet()) => {
+      if (!val || typeof val !== 'object') return val;
+      if (stack.has(val)) return undefined;
+      stack.add(val);
+      let out;
+      if (Array.isArray(val)) {
+        out = val.map((v) => decycle(v, stack)).filter((v) => v !== undefined);
+      } else {
+        out = {};
+        for (const [k, v] of Object.entries(val)) {
+          const clean = decycle(v, stack);
+          if (clean !== undefined) out[k] = clean;
+        }
+      }
+      stack.delete(val);
+      return out;
+    };
+
+    const exportPayload = decycle({
+      exportedAt: new Date().toISOString(),
+      source: 'garmin-connect-batch',
+      totalRounds: finalDetails.length,
+      scorecardDetails: finalDetails,
+      scorecardSummaries: allSummaries,
+      courseSnapshots: Array.from(new Set(snapshotCache.values())),
+    });
+
+    const json = JSON.stringify(exportPayload, null, 2);
+    window.__garminAllRoundsJson = json;
+    console.log('Fairway Ledger batch export ready (' + finalDetails.length + ' rounds).');
+
+    setStatus('All ' + finalDetails.length + ' Garmin Rounds Ready (' + detailById.size + ' full details)');
+
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.textContent = 'Download All Rounds (.json)';
+  Object.assign(dlBtn.style, {
+    background: '#F5C451',
+    color: '#081C15',
+    border: 'none',
+    borderRadius: '8px',
+    padding: '7px 12px',
+    fontWeight: '600',
+    fontSize: '12px',
+    cursor: 'pointer',
+  });
+  dlBtn.onclick = () => {
+    const blob = new Blob([json], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'garmin-all-rounds-' + new Date().toISOString().slice(0, 10) + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    dlBtn.textContent = 'Downloaded!';
+  };
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.textContent = 'Copy All JSON';
+  Object.assign(copyBtn.style, {
+    background: '#123528',
+    color: '#E6ECE9',
+    border: '1px solid #1F4A38',
+    borderRadius: '8px',
+    padding: '7px 10px',
+    fontWeight: '500',
+    fontSize: '12px',
+    cursor: 'pointer',
+  });
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(json);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = json;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    copyBtn.textContent = 'Copied!';
+  };
+
+    bar.insertBefore(dlBtn, closeBtn);
+    bar.insertBefore(copyBtn, closeBtn);
+  } catch (err) {
+    setStatus('Export failed: ' + (err && err.message ? err.message : String(err)));
+    console.error('Fairway Ledger batch export failed:', err);
+  }
+})();`;
+}
+
 function normalizeDate(raw: unknown): string {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const ms = raw > 1e12 ? raw : raw * 1000;
@@ -420,12 +858,46 @@ function parseHoleParsArray(rawPars: unknown, expectedLen: number): Array<3 | 4 
 
 function mapFairway(raw: unknown, par: 3 | 4 | 5): FairwayResult {
   if (par === 3) return 'na';
+  if (raw === true) return 'hit';
   if (typeof raw !== 'string') return 'na';
   const upper = raw.trim().toUpperCase();
-  if (upper === 'HIT' || upper === 'CENTER' || upper === 'FAIRWAY') return 'hit';
-  if (upper === 'LEFT') return 'left';
-  if (upper === 'RIGHT') return 'right';
-  if (upper === 'SHORT' || upper === 'LONG') return 'left';
+  if (
+    upper === 'HIT' ||
+    upper === 'H' ||
+    upper === 'F' ||
+    upper === 'CENTER' ||
+    upper === 'FAIRWAY' ||
+    upper === 'HIT_FAIRWAY' ||
+    upper === 'FAIRWAY_HIT' ||
+    upper === 'ON_FAIRWAY'
+  ) {
+    return 'hit';
+  }
+  if (
+    upper === 'LEFT' ||
+    upper === 'L' ||
+    upper === 'MISS_LEFT' ||
+    upper === 'MISSED_LEFT' ||
+    upper === 'LEFT_MISS' ||
+    upper === 'LEFT_ROUGH' ||
+    upper === 'ROUGH_LEFT'
+  ) {
+    return 'left';
+  }
+  if (
+    upper === 'RIGHT' ||
+    upper === 'R' ||
+    upper === 'MISS_RIGHT' ||
+    upper === 'MISSED_RIGHT' ||
+    upper === 'RIGHT_MISS' ||
+    upper === 'RIGHT_ROUGH' ||
+    upper === 'ROUGH_RIGHT'
+  ) {
+    return 'right';
+  }
+  if (upper === 'SHORT' || upper === 'LONG' || upper === 'MISS_SHORT' || upper === 'MISS_LONG') {
+    return 'left';
+  }
   return 'na';
 }
 
@@ -522,29 +994,65 @@ function parseSingleGarminObject(
       (item.course as Record<string, unknown> | undefined)?.courseName,
     ) ?? 'Garmin Imported Course';
 
-  const teeName =
-    firstNonEmptyString(
-      scorecard.teeBox,
-      scorecard.teeBoxName,
-      scorecard.teeName,
-      summaryObj?.teeBox,
-      summaryObj?.teeBoxName,
-    ) ?? 'White';
+  const formatGarminTeeName = (raw: string): string => {
+    const cleaned = raw.trim().replace(/[_]+/g, ' ').replace(/\s+/g, ' ');
+    if (!cleaned) return 'White';
+    // Convert ALL CAPS enum values like "BLUE" or "CHAMPIONSHIP" into Title Case
+    if (cleaned === cleaned.toUpperCase() && /[A-Z]/.test(cleaned)) {
+      return cleaned
+        .toLowerCase()
+        .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+    }
+    return cleaned;
+  };
 
-  // Match teeBox inside courseSnapshot.teeBoxes for rating/slope if available
+  const rawTeeName = firstNonEmptyString(
+    scorecard.teeBox,
+    scorecard.teeBoxName,
+    scorecard.teeName,
+    scorecard.teeType,
+    scorecard.teeBoxColor,
+    summaryObj?.teeBox,
+    summaryObj?.teeBoxName,
+    summaryObj?.teeType,
+    item.teeBox,
+    item.teeBoxName,
+    item.teeType,
+  );
+
+  // Match teeBox inside courseSnapshot.teeBoxes for rating/slope and canonical name if available
   let matchedTeeBox: Record<string, unknown> | null = null;
   const rawTeeBoxes = courseSnapshot?.teeBoxes ?? courseSnapshot?.tees;
   if (Array.isArray(rawTeeBoxes)) {
     const teeBoxes = rawTeeBoxes.filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'));
-    const teeLower = teeName.toLowerCase();
+    const teeLower = rawTeeName ? formatGarminTeeName(rawTeeName).toLowerCase() : '';
     matchedTeeBox =
-      teeBoxes.find((t) => {
-        const tName = firstNonEmptyString(t.name, t.teeBoxName, t.teeName);
-        return tName ? tName.toLowerCase() === teeLower : false;
-      }) ??
-      teeBoxes.find((t) => scorecard.teeBoxId !== undefined && t.id === scorecard.teeBoxId) ??
+      (teeLower
+        ? teeBoxes.find((t) => {
+            const tName = firstNonEmptyString(t.name, t.teeBoxName, t.teeName, t.teeType, t.color);
+            return tName ? formatGarminTeeName(tName).toLowerCase() === teeLower : false;
+          })
+        : null) ??
+      teeBoxes.find(
+        (t) =>
+          scorecard.teeBoxId !== undefined &&
+          scorecard.teeBoxId !== null &&
+          (t.id === scorecard.teeBoxId || t.teeBoxId === scorecard.teeBoxId),
+      ) ??
       null;
   }
+
+  const matchedTeeBoxName = matchedTeeBox
+    ? firstNonEmptyString(
+        matchedTeeBox.name,
+        matchedTeeBox.teeBoxName,
+        matchedTeeBox.teeName,
+        matchedTeeBox.teeType,
+        matchedTeeBox.color,
+      )
+    : null;
+
+  const teeName = formatGarminTeeName(rawTeeName ?? matchedTeeBoxName ?? 'White');
 
   const playedAt = normalizeDate(
     scorecard.startTime ??
@@ -600,7 +1108,10 @@ function parseSingleGarminObject(
       const rawPutts = Math.max(0, toInt(h.putts ?? h.puttCount) ?? Math.min(2, strokes - penalties));
       const putts = Math.min(rawPutts, Math.max(0, strokes - penalties));
 
-      const fairway = mapFairway(h.fairwayShotOutcome ?? h.fairway ?? h.teeShotOutcome, par);
+      const fairway = mapFairway(
+        h.fairwayShotOutcome ?? h.fairway ?? h.fairwayHit ?? h.teeShotOutcome,
+        par,
+      );
       const girVal = h.gir ?? h.greenInRegulation ?? h.greensInRegulation;
       const gir =
         typeof girVal === 'boolean'
@@ -626,8 +1137,28 @@ function parseSingleGarminObject(
       const totalScore = parsedHoles.reduce((s, h) => s + h.strokes, 0);
       const totalPutts = parsedHoles.reduce((s, h) => s + h.putts, 0);
       const totalPenalties = parsedHoles.reduce((s, h) => s + h.penalties, 0);
-      const fairwaysPossible = parsedHoles.filter((h) => h.par !== 3).length;
-      const fairwaysHit = parsedHoles.filter((h) => h.par !== 3 && h.fairway === 'hit').length;
+      const trackedFairwayHoles = parsedHoles.filter((h) => h.par !== 3 && h.fairway !== 'na');
+      let fairwaysPossible: number | null =
+        trackedFairwayHoles.length > 0 ? trackedFairwayHoles.length : null;
+      let fairwaysHit: number | null =
+        trackedFairwayHoles.length > 0
+          ? trackedFairwayHoles.filter((h) => h.fairway === 'hit').length
+          : null;
+      if (fairwaysHit === null) {
+        const topFirHit = toInt(
+          scorecard.fairwaysHit ??
+            scorecard.fairwaysInRegulation ??
+            summaryObj?.fairwaysHit ??
+            summaryObj?.fairwaysInRegulation,
+        );
+        if (topFirHit !== null && topFirHit >= 0) {
+          const par45Count = parsedHoles.filter((h) => h.par !== 3).length;
+          fairwaysPossible =
+            toInt(scorecard.fairwaysPossible ?? summaryObj?.fairwaysPossible) ??
+            (par45Count > 0 ? par45Count : effectiveHoleCount === 9 ? 7 : 14);
+          fairwaysHit = Math.min(topFirHit, fairwaysPossible);
+        }
+      }
       const greensHit = parsedHoles.filter((h) => h.gir).length;
 
       const courseRating =
@@ -917,6 +1448,26 @@ export function parseGarminInput(rawText: string): ParsedGarminResult {
       obj.rounds;
     if (Array.isArray(arrayField)) {
       candidates = arrayField.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+
+      // Also include any summary-only rounds missing from scorecardDetails
+      if (Array.isArray(obj.scorecardDetails) && Array.isArray(obj.scorecardSummaries)) {
+        const detailIds = new Set<string>();
+        for (const item of candidates) {
+          const sc = item.scorecard && typeof item.scorecard === 'object'
+            ? (item.scorecard as Record<string, unknown>)
+            : item;
+          const sid = sc.id ?? sc.scorecardId ?? item.id ?? item.scorecardId;
+          if (sid !== undefined && sid !== null) detailIds.add(String(sid));
+        }
+        for (const sum of obj.scorecardSummaries) {
+          if (!sum || typeof sum !== 'object') continue;
+          const rec = sum as Record<string, unknown>;
+          const sid = rec.id ?? rec.scorecardId;
+          if (sid !== undefined && sid !== null && !detailIds.has(String(sid))) {
+            candidates.push(rec);
+          }
+        }
+      }
     } else {
       candidates = [obj];
     }
@@ -948,29 +1499,81 @@ export function normalizeCourseNameKey(name: string): string {
     .trim();
 }
 
+export function canonicalCourseNameKey(name: string): string {
+  const base = normalizeCourseNameKey(name);
+  if (!base) return '';
+  const stripped = base
+    .replace(
+      /\b(club de golf|terrain de golf|parcours de golf|golf and country club|golf country club|country club|golf course|golf club|golf links|front 9|back 9|front nine|back nine|18 holes?|9 holes?|18h|9h)\b/g,
+      ' ',
+    )
+    .replace(/\b(golf|club|links|parcours|gc|cc)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.length >= 2 ? stripped : base;
+}
+
 export function findMatchingCourse(
   courseName: string,
   holeCount: HoleCount,
   courses: CourseTemplate[],
+  teeName?: string,
 ): CourseTemplate | null {
   const key = normalizeCourseNameKey(courseName);
   if (!key || key === 'garmin imported course') return null;
+
+  const teeKey = teeName ? normalizeCourseNameKey(teeName) : '';
+
+  if (teeKey) {
+    const exactMatch = courses.find(
+      (c) =>
+        c.holeCount === holeCount &&
+        normalizeCourseNameKey(c.name) === key &&
+        normalizeCourseNameKey(c.teeName) === teeKey,
+    );
+    if (exactMatch) return exactMatch;
+  }
 
   const sameHoleMatch = courses.find(
     (c) => c.holeCount === holeCount && normalizeCourseNameKey(c.name) === key,
   );
   if (sameHoleMatch) return sameHoleMatch;
 
-  return courses.find((c) => normalizeCourseNameKey(c.name) === key) ?? null;
+  const anyHoleMatch = courses.find((c) => normalizeCourseNameKey(c.name) === key);
+  if (anyHoleMatch) return anyHoleMatch;
+
+  const canonKey = canonicalCourseNameKey(courseName);
+  if (canonKey) {
+    const canonMatches = courses.filter((c) => canonicalCourseNameKey(c.name) === canonKey);
+    if (canonMatches.length > 0) {
+      if (teeKey) {
+        const canonTee = canonMatches.find(
+          (c) => c.holeCount === holeCount && normalizeCourseNameKey(c.teeName) === teeKey,
+        );
+        if (canonTee) return canonTee;
+      }
+      const canonHole = canonMatches.find((c) => c.holeCount === holeCount);
+      return canonHole ?? canonMatches[0];
+    }
+  }
+
+  return null;
 }
 
 export function isDuplicateRound(candidate: GolfRoundPayload, existingRounds: GolfRound[]): boolean {
   const nameKey = normalizeCourseNameKey(candidate.courseName);
-  return existingRounds.some(
-    (r) =>
-      r.playedAt === candidate.playedAt &&
-      r.totalScore === candidate.totalScore &&
-      r.holeCount === candidate.holeCount &&
-      normalizeCourseNameKey(r.courseName) === nameKey,
-  );
+  const canonKey = canonicalCourseNameKey(candidate.courseName);
+  return existingRounds.some((r) => {
+    if (
+      r.playedAt !== candidate.playedAt ||
+      r.totalScore !== candidate.totalScore ||
+      r.holeCount !== candidate.holeCount
+    ) {
+      return false;
+    }
+    const existingNameKey = normalizeCourseNameKey(r.courseName);
+    if (existingNameKey === nameKey) return true;
+    const existingCanonKey = canonicalCourseNameKey(r.courseName);
+    return Boolean(canonKey && existingCanonKey && canonKey === existingCanonKey);
+  });
 }

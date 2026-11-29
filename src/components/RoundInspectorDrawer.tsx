@@ -127,7 +127,13 @@ export function RoundInspectorDrawer({
                 {slice.map((h) => (
                   <td key={h.holeNumber} className="py-2 px-1 text-center text-[10px]">
                     <span>
-                      {h.par === 3 ? '—' : h.fairway === 'hit' ? 'F' : h.fairway === 'left' ? 'L' : 'R'}
+                      {h.par === 3 || h.fairway === 'na'
+                        ? '—'
+                        : h.fairway === 'hit'
+                          ? 'F'
+                          : h.fairway === 'left'
+                            ? 'L'
+                            : 'R'}
                     </span>
                     <span className="text-[#3A6B56]">/</span>
                     <span className={h.gir ? 'text-[#4ADE80] font-semibold' : ''}>

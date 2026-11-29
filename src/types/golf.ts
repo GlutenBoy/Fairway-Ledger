@@ -58,6 +58,22 @@ export interface GolfRoundPayload {
   holes: HoleRecord[];
 }
 
+export interface CourseTeeBox {
+  id: number;
+  courseId: number;
+  name: string;
+  courseRating: number;
+  slopeRating: number;
+  holePars: Array<3 | 4 | 5>;
+}
+
+export interface CourseTeeBoxPayload {
+  name: string;
+  courseRating: number;
+  slopeRating: number;
+  holePars?: Array<3 | 4 | 5>;
+}
+
 export interface CourseTemplate {
   id: number;
   name: string;
@@ -66,6 +82,7 @@ export interface CourseTemplate {
   courseRating: number;
   slopeRating: number;
   holePars: Array<3 | 4 | 5>;
+  teeBoxes: CourseTeeBox[];
   updatedAt: string;
 }
 
@@ -76,4 +93,5 @@ export interface CourseTemplatePayload {
   courseRating: number;
   slopeRating: number;
   holePars: Array<3 | 4 | 5>;
+  teeBoxes?: CourseTeeBoxPayload[];
 }

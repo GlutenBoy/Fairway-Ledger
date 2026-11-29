@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Lock, Minus, Plus, X } from 'lucide-react';
 import type {
+  CourseTeeBox,
+  CourseTeeBoxPayload,
   CourseTemplate,
   EntryMode,
   FairwayResult,
@@ -12,12 +14,28 @@ import type {
 import { computeAutoGir, formatToPar } from '../utils/golfStats.ts';
 import { getScoreLabel, ScoreNotation } from './ScoreBadge.tsx';
 
+const STANDARD_TEE_NAMES = [
+  'Black',
+  'Championship',
+  'Gold',
+  'Blue',
+  'White',
+  'Silver',
+  'Green',
+  'Red',
+  'Forward',
+] as const;
+
 interface ScorecardModalProps {
   isOpen: boolean;
   initialRound: GolfRound | null;
   courses: CourseTemplate[];
   onClose: () => void;
   onSave: (payload: GolfRoundPayload, editingRoundId?: number) => Promise<void>;
+  onAddTeeBox?: (
+    courseId: number,
+    payload: CourseTeeBoxPayload,
+  ) => Promise<{ course: CourseTemplate; teeBox: CourseTeeBox }>;
   onOpenGarminImport?: () => void;
 }
 
@@ -53,6 +71,7 @@ export function ScorecardModal({
   courses,
   onClose,
   onSave,
+  onAddTeeBox,
   onOpenGarminImport,
 }: ScorecardModalProps) {
   const today = new Date().toISOString().slice(0, 10);
@@ -61,6 +80,14 @@ export function ScorecardModal({
   const [selectedCourseId, setSelectedCourseId] = useState<string>('custom');
   const [courseName, setCourseName] = useState('');
   const [teeName, setTeeName] = useState('White');
+  const [customTeeMode, setCustomTeeMode] = useState(false);
+  const [addingTeeForCourse, setAddingTeeForCourse] = useState(false);
+  const [newTeePreset, setNewTeePreset] = useState<string>('Blue');
+  const [newTeeCustomName, setNewTeeCustomName] = useState('');
+  const [newTeeRating, setNewTeeRating] = useState('71.5');
+  const [newTeeSlope, setNewTeeSlope] = useState('125');
+  const [savingNewTee, setSavingNewTee] = useState(false);
+
   const [playedAt, setPlayedAt] = useState(today);
   const [holeCount, setHoleCount] = useState<HoleCount>(18);
   const [courseRating, setCourseRating] = useState<string>('71.2');
@@ -82,10 +109,30 @@ export function ScorecardModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const selectedCourse = useMemo(
+    () =>
+      selectedCourseId !== 'custom'
+        ? courses.find((c) => String(c.id) === selectedCourseId) ?? null
+        : null,
+    [courses, selectedCourseId],
+  );
+  const isParLocked = selectedCourse !== null;
+
+  const initializedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    const openKey = initialRound ? `edit:${initialRound.id}` : 'new';
+    if (initializedKeyRef.current === openKey) return;
+    initializedKeyRef.current = openKey;
+
     setErrorMsg(null);
     setActiveHoleIdx(0);
+    setAddingTeeForCourse(false);
+    setCustomTeeMode(false);
 
     if (initialRound) {
       setEntryMode(initialRound.entryMode);
@@ -97,12 +144,22 @@ export function ScorecardModal({
       setSlopeRating(String(initialRound.slopeRating));
       setNotes(initialRound.notes);
 
-      const matched = courses.find(
-        (c) =>
-          c.name.toLowerCase() === initialRound.courseName.toLowerCase() &&
-          c.holeCount === initialRound.holeCount,
-      );
+      const matched =
+        (initialRound.courseId !== null
+          ? courses.find((c) => c.id === initialRound.courseId)
+          : undefined) ??
+        courses.find(
+          (c) =>
+            c.name.toLowerCase() === initialRound.courseName.toLowerCase() &&
+            c.holeCount === initialRound.holeCount,
+        );
       setSelectedCourseId(matched ? String(matched.id) : 'custom');
+      if (!matched) {
+        const isStandard = STANDARD_TEE_NAMES.some(
+          (n) => n.toLowerCase() === initialRound.teeName.trim().toLowerCase(),
+        );
+        setCustomTeeMode(!isStandard);
+      }
 
       if (initialRound.holes.length === initialRound.holeCount) {
         setHoles(initialRound.holes.map((h) => ({ ...h })));
@@ -141,19 +198,27 @@ export function ScorecardModal({
       setManualGirOverrides({});
 
       if (defaultCourse) {
+        const primaryTee =
+          defaultCourse.teeBoxes.find(
+            (tb) => tb.name.toLowerCase() === defaultCourse.teeName.toLowerCase(),
+          ) ?? defaultCourse.teeBoxes[0];
+        const activePars =
+          primaryTee && primaryTee.holePars.length === defaultCourse.holeCount
+            ? primaryTee.holePars
+            : defaultCourse.holePars;
         setSelectedCourseId(String(defaultCourse.id));
         setCourseName(defaultCourse.name);
-        setTeeName(defaultCourse.teeName);
+        setTeeName(primaryTee?.name ?? defaultCourse.teeName);
         setHoleCount(defaultCourse.holeCount);
-        setCourseRating(String(defaultCourse.courseRating));
-        setSlopeRating(String(defaultCourse.slopeRating));
-        setHoles(createDefaultHoles(defaultCourse.holeCount, defaultCourse.holePars));
-        const totalPar = defaultCourse.holePars.reduce((s, p) => s + p, 0);
+        setCourseRating(String(primaryTee?.courseRating ?? defaultCourse.courseRating));
+        setSlopeRating(String(primaryTee?.slopeRating ?? defaultCourse.slopeRating));
+        setHoles(createDefaultHoles(defaultCourse.holeCount, activePars));
+        const totalPar = activePars.reduce((s, p) => s + p, 0);
         setSummaryPar(String(totalPar));
         setSummaryScore(String(totalPar + 10));
         setSummaryPutts(defaultCourse.holeCount === 9 ? '16' : '32');
         setSummaryPenalties('1');
-        setSummaryFirPossible(String(defaultCourse.holePars.filter((p) => p !== 3).length));
+        setSummaryFirPossible(String(activePars.filter((p) => p !== 3).length));
       } else {
         setSelectedCourseId('custom');
         setCourseName('');
@@ -171,22 +236,127 @@ export function ScorecardModal({
     }
   }, [isOpen, initialRound, courses, today]);
 
+  const applyTeeHolePars = (nextPars: Array<3 | 4 | 5>) => {
+    setHoles((prev) => {
+      if (prev.length !== nextPars.length) {
+        return createDefaultHoles(nextPars.length === 9 ? 9 : 18, nextPars);
+      }
+      return prev.map((h, i) => {
+        const par = nextPars[i] ?? h.par;
+        const gir = manualGirOverrides[h.holeNumber]
+          ? h.gir
+          : computeAutoGir(par, h.strokes, h.putts);
+        return {
+          ...h,
+          par,
+          fairway: par === 3 ? 'na' : h.fairway === 'na' ? 'hit' : h.fairway,
+          gir,
+        };
+      });
+    });
+    const totalPar = nextPars.reduce((s, p) => s + p, 0);
+    setSummaryPar(String(totalPar));
+    setSummaryFirPossible(String(nextPars.filter((p) => p !== 3).length));
+  };
+
   const handleSelectSavedCourse = (value: string) => {
     setSelectedCourseId(value);
+    setAddingTeeForCourse(false);
+    setCustomTeeMode(false);
     if (value === 'custom') return;
     const found = courses.find((c) => String(c.id) === value);
     if (!found) return;
+    const primaryTee =
+      found.teeBoxes.find((tb) => tb.name.toLowerCase() === found.teeName.toLowerCase()) ??
+      found.teeBoxes[0];
+    const activePars =
+      primaryTee && primaryTee.holePars.length === found.holeCount
+        ? primaryTee.holePars
+        : found.holePars;
     setCourseName(found.name);
-    setTeeName(found.teeName);
+    setTeeName(primaryTee?.name ?? found.teeName);
     setHoleCount(found.holeCount);
-    setCourseRating(String(found.courseRating));
-    setSlopeRating(String(found.slopeRating));
-    setHoles(createDefaultHoles(found.holeCount, found.holePars));
+    setCourseRating(String(primaryTee?.courseRating ?? found.courseRating));
+    setSlopeRating(String(primaryTee?.slopeRating ?? found.slopeRating));
+    setHoles(createDefaultHoles(found.holeCount, activePars));
     setActiveHoleIdx(0);
     setManualGirOverrides({});
-    const totalPar = found.holePars.reduce((s, p) => s + p, 0);
+    const totalPar = activePars.reduce((s, p) => s + p, 0);
     setSummaryPar(String(totalPar));
-    setSummaryFirPossible(String(found.holePars.filter((p) => p !== 3).length));
+    setSummaryFirPossible(String(activePars.filter((p) => p !== 3).length));
+  };
+
+  const handleSelectCourseTee = (value: string) => {
+    if (!selectedCourse) return;
+    if (value === '__add_new__') {
+      const used = new Set(selectedCourse.teeBoxes.map((tb) => tb.name.toLowerCase()));
+      const nextPreset =
+        STANDARD_TEE_NAMES.find((n) => !used.has(n.toLowerCase())) ?? 'custom';
+      setNewTeePreset(nextPreset);
+      setNewTeeCustomName('');
+      setNewTeeRating(courseRating);
+      setNewTeeSlope(slopeRating);
+      setAddingTeeForCourse(true);
+      return;
+    }
+    setAddingTeeForCourse(false);
+    const chosen = selectedCourse.teeBoxes.find((tb) => tb.name === value);
+    if (chosen) {
+      setTeeName(chosen.name);
+      setCourseRating(String(chosen.courseRating));
+      setSlopeRating(String(chosen.slopeRating));
+      const nextPars =
+        chosen.holePars.length === selectedCourse.holeCount
+          ? chosen.holePars
+          : selectedCourse.holePars;
+      applyTeeHolePars(nextPars);
+    } else {
+      setTeeName(value);
+    }
+  };
+
+  const handleQuickAddTeeBox = async () => {
+    if (!selectedCourse || !onAddTeeBox) return;
+    setErrorMsg(null);
+    const resolvedName = (newTeePreset === 'custom' ? newTeeCustomName : newTeePreset).trim();
+    if (!resolvedName) {
+      setErrorMsg('Please enter a name for the new tee box.');
+      return;
+    }
+    const parsedRating = Number(newTeeRating);
+    const parsedSlope = Number(newTeeSlope);
+    if (!Number.isFinite(parsedRating) || parsedRating < 25 || parsedRating > 85) {
+      setErrorMsg('New tee box course rating must be between 25.0 and 85.0.');
+      return;
+    }
+    if (!Number.isInteger(parsedSlope) || parsedSlope < 55 || parsedSlope > 155) {
+      setErrorMsg('New tee box slope rating must be a whole number between 55 and 155.');
+      return;
+    }
+
+    try {
+      setSavingNewTee(true);
+      const { teeBox } = await onAddTeeBox(selectedCourse.id, {
+        name: resolvedName,
+        courseRating: parsedRating,
+        slopeRating: parsedSlope,
+        holePars:
+          holes.length === selectedCourse.holeCount
+            ? holes.map((h) => h.par)
+            : selectedCourse.holePars,
+      });
+      setTeeName(teeBox.name);
+      setCourseRating(String(teeBox.courseRating));
+      setSlopeRating(String(teeBox.slopeRating));
+      if (teeBox.holePars.length === selectedCourse.holeCount) {
+        applyTeeHolePars(teeBox.holePars);
+      }
+      setAddingTeeForCourse(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to add tee box');
+    } finally {
+      setSavingNewTee(false);
+    }
   };
 
   const handleChangeHoleCount = (nextCount: HoleCount) => {
@@ -315,8 +485,9 @@ export function ScorecardModal({
     const score = holes.reduce((s, h) => s + h.strokes, 0);
     const putts = holes.reduce((s, h) => s + h.putts, 0);
     const penalties = holes.reduce((s, h) => s + h.penalties, 0);
-    const firOpp = holes.filter((h) => h.par !== 3).length;
-    const firHit = holes.filter((h) => h.par !== 3 && h.fairway === 'hit').length;
+    const trackedFirHoles = holes.filter((h) => h.par !== 3 && h.fairway !== 'na');
+    const firOpp = trackedFirHoles.length;
+    const firHit = trackedFirHoles.filter((h) => h.fairway === 'hit').length;
     const girHit = holes.filter((h) => h.gir).length;
     return { par, score, toPar: score - par, putts, penalties, firOpp, firHit, girHit };
   }, [holes]);
@@ -350,6 +521,7 @@ export function ScorecardModal({
 
     if (entryMode === 'detailed') {
       payload = {
+        courseId: selectedCourse ? selectedCourse.id : null,
         courseName: trimmedCourse,
         teeName: teeName.trim() || 'White',
         playedAt,
@@ -361,8 +533,8 @@ export function ScorecardModal({
         totalScore: totals.score,
         totalPutts: totals.putts,
         totalPenalties: totals.penalties,
-        fairwaysHit: totals.firHit,
-        fairwaysPossible: totals.firOpp,
+        fairwaysHit: totals.firOpp > 0 ? totals.firHit : null,
+        fairwaysPossible: totals.firOpp > 0 ? totals.firOpp : null,
         greensHit: totals.girHit,
         notes,
         holes,
@@ -390,6 +562,7 @@ export function ScorecardModal({
       }
 
       payload = {
+        courseId: selectedCourse ? selectedCourse.id : null,
         courseName: trimmedCourse,
         teeName: teeName.trim() || 'White',
         playedAt,
@@ -479,37 +652,90 @@ export function ScorecardModal({
                 className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
               >
                 <option value="custom">New or Custom Course</option>
-                {courses.map((c) => (
-                  <option key={c.id} value={String(c.id)}>
-                    {c.name} ({c.teeName} · {c.holeCount}H)
-                  </option>
-                ))}
+                {courses.map((c) => {
+                  const parSum = c.holePars.reduce((s, p) => s + p, 0);
+                  return (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name} ({c.holeCount}H · Par {parSum})
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
-            <div className="md:col-span-4">
+            <div className="md:col-span-3">
               <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
                 Course Name
               </label>
               <input
                 type="text"
                 required
+                readOnly={isParLocked}
                 value={courseName}
                 onChange={(e) => setCourseName(e.target.value)}
                 placeholder="e.g. Pebble Ridge Municipal"
-                className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+                className={`w-full h-10 px-3 text-sm border border-[#1F4A38] rounded-lg placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451] ${
+                  isParLocked
+                    ? 'bg-[#0D281E]/60 text-[#B4C4BC] cursor-default'
+                    : 'bg-[#0D281E] text-[#E6ECE9]'
+                }`}
               />
             </div>
 
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Tees</label>
-              <input
-                type="text"
-                value={teeName}
-                onChange={(e) => setTeeName(e.target.value)}
-                placeholder="White"
-                className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
-              />
+            <div className="md:col-span-3">
+              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Tee Box</label>
+              {selectedCourse ? (
+                <select
+                  aria-label="Select tee box"
+                  value={addingTeeForCourse ? '__add_new__' : teeName}
+                  onChange={(e) => handleSelectCourseTee(e.target.value)}
+                  className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451] cursor-pointer"
+                >
+                  {!selectedCourse.teeBoxes.some((tb) => tb.name === teeName) && teeName.trim() && (
+                    <option value={teeName}>{teeName}</option>
+                  )}
+                  {selectedCourse.teeBoxes.map((tb) => (
+                    <option key={tb.id} value={tb.name}>
+                      {tb.name} ({tb.courseRating} / {tb.slopeRating})
+                    </option>
+                  ))}
+                  {onAddTeeBox && <option value="__add_new__">+ Add new tee box...</option>}
+                </select>
+              ) : (
+                <div className="flex gap-1.5">
+                  <select
+                    aria-label="Select tee box"
+                    value={customTeeMode ? 'custom' : teeName}
+                    onChange={(e) => {
+                      if (e.target.value === 'custom') {
+                        setCustomTeeMode(true);
+                        setTeeName('');
+                      } else {
+                        setCustomTeeMode(false);
+                        setTeeName(e.target.value);
+                      }
+                    }}
+                    className={`${customTeeMode ? 'w-28' : 'w-full'} h-10 px-2.5 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] cursor-pointer`}
+                  >
+                    {STANDARD_TEE_NAMES.map((tName) => (
+                      <option key={tName} value={tName}>
+                        {tName}
+                      </option>
+                    ))}
+                    <option value="custom">Custom...</option>
+                  </select>
+                  {customTeeMode && (
+                    <input
+                      type="text"
+                      required
+                      value={teeName}
+                      onChange={(e) => setTeeName(e.target.value)}
+                      placeholder="Tee name"
+                      className="flex-1 min-w-0 h-10 px-2.5 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                    />
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="md:col-span-2">
@@ -524,26 +750,123 @@ export function ScorecardModal({
             </div>
           </div>
 
+          {selectedCourse && addingTeeForCourse && onAddTeeBox && (
+            <div className="p-3.5 rounded-xl border border-[#F5C451]/45 bg-[#0D281E] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#F5C451]">
+                  Add New Tee Box to {selectedCourse.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddingTeeForCourse(false)}
+                  className="text-xs text-[#B4C4BC] hover:text-[#E6ECE9] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className={newTeePreset === 'custom' ? 'sm:col-span-3' : 'sm:col-span-5'}>
+                  <label className="block text-[11px] font-medium text-[#B4C4BC] mb-1">
+                    Tee Box
+                  </label>
+                  <select
+                    value={newTeePreset}
+                    onChange={(e) => setNewTeePreset(e.target.value)}
+                    className="w-full h-9 px-2.5 text-xs bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9] cursor-pointer"
+                  >
+                    {STANDARD_TEE_NAMES.map((tName) => (
+                      <option key={tName} value={tName}>
+                        {tName}
+                      </option>
+                    ))}
+                    <option value="custom">Custom...</option>
+                  </select>
+                </div>
+                {newTeePreset === 'custom' && (
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-medium text-[#B4C4BC] mb-1">
+                      Custom Name
+                    </label>
+                    <input
+                      type="text"
+                      value={newTeeCustomName}
+                      onChange={(e) => setNewTeeCustomName(e.target.value)}
+                      placeholder="e.g. Blue/White"
+                      className="w-full h-9 px-2.5 text-xs bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                    />
+                  </div>
+                )}
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-[#B4C4BC] mb-1">
+                    Rating
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="25"
+                    max="85"
+                    value={newTeeRating}
+                    onChange={(e) => setNewTeeRating(e.target.value)}
+                    className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-[#B4C4BC] mb-1">
+                    Slope
+                  </label>
+                  <input
+                    type="number"
+                    min="55"
+                    max="155"
+                    value={newTeeSlope}
+                    onChange={(e) => setNewTeeSlope(e.target.value)}
+                    className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                  />
+                </div>
+                <div className={newTeePreset === 'custom' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+                  <button
+                    type="button"
+                    disabled={savingNewTee}
+                    onClick={handleQuickAddTeeBox}
+                    className="w-full h-9 px-3 inline-flex items-center justify-center gap-1 text-xs font-semibold bg-[#F5C451] hover:bg-[#FCD34D] text-[#081C15] rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {savingNewTee ? 'Saving...' : 'Save Tee'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#1F4A38]">
             <div className="flex flex-wrap items-end gap-4">
               <div>
                 <span className="block text-xs font-medium text-[#B4C4BC] mb-1">Format</span>
-                <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
-                  {([18, 9] as const).map((cnt) => (
-                    <button
-                      key={cnt}
-                      type="button"
-                      onClick={() => handleChangeHoleCount(cnt)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        holeCount === cnt
-                          ? 'bg-[#163F2F] text-[#F5C451] font-semibold'
-                          : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
-                      }`}
-                    >
-                      {cnt} Holes
-                    </button>
-                  ))}
-                </div>
+                {isParLocked ? (
+                  <div className="h-10 px-3 inline-flex items-center gap-1.5 bg-[#0D281E]/70 border border-[#1F4A38] rounded-lg text-xs font-mono text-[#E6ECE9]">
+                    <Lock className="w-3 h-3 text-[#8DA398]" />
+                    <span>
+                      {holeCount} Holes · Par {entryMode === 'detailed' ? totals.par : summaryPar}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
+                    {([18, 9] as const).map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => handleChangeHoleCount(cnt)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          holeCount === cnt
+                            ? 'bg-[#163F2F] text-[#F5C451] font-semibold'
+                            : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+                        }`}
+                      >
+                        {cnt} Holes
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="w-24">
@@ -607,23 +930,25 @@ export function ScorecardModal({
                 <span className="text-xs font-medium text-[#B4C4BC]">
                   Select a hole below to edit stats, or tap any cell in the scorecard grid
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-[#8DA398] mr-1">Par layout:</span>
-                  {Object.keys(PRESET_PARS)
-                    .filter((key) =>
-                      holeCount === 9 ? key.includes('9H') : !key.includes('9H'),
-                    )
-                    .map((presetKey) => (
-                      <button
-                        key={presetKey}
-                        type="button"
-                        onClick={() => applyPresetPars(presetKey)}
-                        className="px-2.5 py-1 text-xs font-medium text-[#B4C4BC] hover:text-[#F5C451] bg-[#0D281E] hover:bg-[#163F2F] border border-[#1F4A38] rounded-md transition-colors cursor-pointer"
-                      >
-                        {presetKey}
-                      </button>
-                    ))}
-                </div>
+                {!isParLocked && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-[#8DA398] mr-1">Par layout:</span>
+                    {Object.keys(PRESET_PARS)
+                      .filter((key) =>
+                        holeCount === 9 ? key.includes('9H') : !key.includes('9H'),
+                      )
+                      .map((presetKey) => (
+                        <button
+                          key={presetKey}
+                          type="button"
+                          onClick={() => applyPresetPars(presetKey)}
+                          className="px-2.5 py-1 text-xs font-medium text-[#B4C4BC] hover:text-[#F5C451] bg-[#0D281E] hover:bg-[#163F2F] border border-[#1F4A38] rounded-md transition-colors cursor-pointer"
+                        >
+                          {presetKey}
+                        </button>
+                      ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-9 gap-1.5">
@@ -701,22 +1026,32 @@ export function ScorecardModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
                   <div>
                     <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">Par</span>
-                    <div className="grid grid-cols-3 gap-1 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg">
-                      {([3, 4, 5] as const).map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          onClick={() => handleParChange(activeHoleIdx, p)}
-                          className={`min-h-[40px] text-sm font-mono font-semibold rounded-md transition-colors cursor-pointer ${
-                            activeHole.par === p
-                              ? 'bg-[#F5C451] text-[#081C15]'
-                              : 'text-[#B4C4BC] hover:bg-[#163F2F]'
-                          }`}
-                        >
-                          {p}
-                        </button>
-                      ))}
-                    </div>
+                    {isParLocked ? (
+                      <div
+                        title="Course par is locked to the course template"
+                        className="min-h-[48px] px-3 flex items-center justify-center gap-1.5 bg-[#081C15]/70 border border-[#1F4A38] rounded-lg text-sm font-mono font-semibold text-[#E6ECE9]"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-[#8DA398]" />
+                        <span>Par {activeHole.par}</span>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg">
+                        {([3, 4, 5] as const).map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => handleParChange(activeHoleIdx, p)}
+                            className={`min-h-[40px] text-sm font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                              activeHole.par === p
+                                ? 'bg-[#F5C451] text-[#081C15]'
+                                : 'text-[#B4C4BC] hover:bg-[#163F2F]'
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -966,13 +1301,23 @@ export function ScorecardModal({
                 <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
                   Course Par
                 </label>
-                <input
-                  type="number"
-                  required
-                  value={summaryPar}
-                  onChange={(e) => setSummaryPar(e.target.value)}
-                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
-                />
+                {isParLocked ? (
+                  <div
+                    title="Course par is locked to the course template"
+                    className="w-full h-10 px-3 flex items-center justify-between text-sm font-mono tabular-nums bg-[#081C15]/70 border border-[#1F4A38] rounded-lg text-[#B4C4BC]"
+                  >
+                    <span>{summaryPar}</span>
+                    <Lock className="w-3.5 h-3.5 text-[#8DA398]" />
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    required
+                    value={summaryPar}
+                    onChange={(e) => setSummaryPar(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#081C15] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                  />
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#B4C4BC] mb-1">

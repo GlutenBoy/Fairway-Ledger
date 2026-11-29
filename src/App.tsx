@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import {
+  addCourseTeeBoxApi,
+  clearCoursesApi,
   clearRoundsApi,
   createRoundApi,
   deleteCourseApi,
+  deleteCourseTeeBoxApi,
   deleteRoundApi,
   fetchCourses,
   fetchRounds,
+  mergeDuplicateCoursesApi,
   saveCourseApi,
   seedSeasonApi,
+  updateCourseTeeBoxApi,
   updateRoundApi,
 } from './api/golfApi.ts';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
@@ -19,6 +24,8 @@ import { RoundLedgerTable } from './components/RoundLedgerTable.tsx';
 import { ScorecardModal } from './components/ScorecardModal.tsx';
 import { TrendChart } from './components/TrendChart.tsx';
 import type {
+  CourseTeeBox,
+  CourseTeeBoxPayload,
   CourseTemplate,
   CourseTemplatePayload,
   GolfRound,
@@ -26,7 +33,7 @@ import type {
 } from './types/golf.ts';
 import {
   computePerformanceAnalytics,
-  formatShortDate,
+  formatDateWithYear,
   formatToPar,
 } from './utils/golfStats.ts';
 
@@ -77,9 +84,17 @@ export default function App() {
   }, [loadData]);
 
   const uniqueCourseNames = useMemo(() => {
-    const names = Array.from(new Set(rounds.map((r) => r.courseName)));
-    return names.sort((a, b) => a.localeCompare(b));
-  }, [rounds]);
+    const map = new Map<string, string>();
+    for (const c of courses) {
+      const key = c.name.trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, c.name.trim());
+    }
+    for (const r of rounds) {
+      const key = r.courseName.trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, r.courseName.trim());
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [rounds, courses]);
 
   const filteredRounds = useMemo(() => {
     let result = [...rounds].sort((a, b) => {
@@ -94,7 +109,8 @@ export default function App() {
     }
 
     if (courseFilter !== 'all') {
-      result = result.filter((r) => r.courseName === courseFilter);
+      const targetCourse = courseFilter.trim().toLowerCase();
+      result = result.filter((r) => r.courseName.trim().toLowerCase() === targetCourse);
     }
 
     if (timeWindow === '5') {
@@ -154,6 +170,34 @@ export default function App() {
     showToast('Course template saved');
   };
 
+  const handleAddTeeBox = async (
+    courseId: number,
+    payload: CourseTeeBoxPayload,
+  ): Promise<{ course: CourseTemplate; teeBox: CourseTeeBox }> => {
+    const result = await addCourseTeeBoxApi(courseId, payload);
+    setCourses((prev) => prev.map((c) => (c.id === result.course.id ? result.course : c)));
+    showToast(`Saved "${result.teeBox.name}" tee box`);
+    return result;
+  };
+
+  const handleUpdateTeeBox = async (
+    courseId: number,
+    teeBoxId: number,
+    payload: CourseTeeBoxPayload,
+  ): Promise<{ course: CourseTemplate; teeBox: CourseTeeBox }> => {
+    const result = await updateCourseTeeBoxApi(courseId, teeBoxId, payload);
+    setCourses((prev) => prev.map((c) => (c.id === result.course.id ? result.course : c)));
+    showToast(`Updated "${result.teeBox.name}" tee box`);
+    return result;
+  };
+
+  const handleDeleteTeeBox = async (courseId: number, teeBoxId: number): Promise<CourseTemplate> => {
+    const updatedCourse = await deleteCourseTeeBoxApi(courseId, teeBoxId);
+    setCourses((prev) => prev.map((c) => (c.id === updatedCourse.id ? updatedCourse : c)));
+    showToast('Tee box removed');
+    return updatedCourse;
+  };
+
   const handleDeleteCourse = async (id: number, deleteRounds: boolean) => {
     const res = await deleteCourseApi(id, deleteRounds);
     setCourses((prev) => prev.filter((c) => c.id !== id));
@@ -165,6 +209,19 @@ export default function App() {
       );
     } else {
       showToast('Course template removed');
+    }
+  };
+
+  const handleMergeDuplicateCourses = async () => {
+    const res = await mergeDuplicateCoursesApi();
+    setCourses(res.courses);
+    setRounds(res.rounds);
+    if (res.removedCourses > 0) {
+      showToast(
+        `Merged ${res.removedCourses} duplicate course${res.removedCourses === 1 ? '' : 's'}`,
+      );
+    } else {
+      showToast('No duplicate courses found');
     }
   };
 
@@ -184,11 +241,28 @@ export default function App() {
     showToast('All rounds cleared');
   };
 
+  const handleDeleteAllCourses = async () => {
+    const res = await clearCoursesApi();
+    setCourses([]);
+    setRounds([]);
+    setCourseFilter('all');
+    showToast(
+      `Deleted ${res.deletedCoursesCount} course${res.deletedCoursesCount === 1 ? '' : 's'} and ${res.deletedRoundsCount} round${res.deletedRoundsCount === 1 ? '' : 's'}`,
+    );
+  };
+
   const handleGarminImported = async (importedCount: number) => {
     const [updatedRounds, updatedCourses] = await Promise.all([fetchRounds(), fetchCourses()]);
     setRounds(updatedRounds);
     setCourses(updatedCourses);
     showToast(`Imported ${importedCount} Garmin round${importedCount === 1 ? '' : 's'} to SQLite`);
+  };
+
+  const handleSelectCourse = (course: CourseTemplate) => {
+    setCourseFilter(course.name);
+    setHoleFilter('all');
+    setTimeWindow('all');
+    setActiveTab('rounds');
   };
 
   const resetFilters = () => {
@@ -402,18 +476,26 @@ export default function App() {
           <CoursesView
             courses={courses}
             rounds={rounds}
+            onSelectCourse={handleSelectCourse}
             onSaveCourse={handleSaveCourse}
+            onAddTeeBox={handleAddTeeBox}
+            onUpdateTeeBox={handleUpdateTeeBox}
+            onDeleteTeeBox={handleDeleteTeeBox}
             onDeleteCourse={handleDeleteCourse}
+            onDeleteAllCourses={handleDeleteAllCourses}
+            onMergeDuplicateCourses={handleMergeDuplicateCourses}
             onReloadSampleSeason={handleReloadSampleSeason}
-            onClearAllRounds={handleClearAllRounds}
             onImportGarmin={() => setGarminImportOpen(true)}
           />
         ) : activeTab === 'rounds' ? (
           <RoundLedgerTable
             rounds={filteredRounds}
+            allRounds={rounds}
+            totalRoundsCount={rounds.length}
             onInspectRound={(r) => setInspectedRoundId(r.id)}
             onLogRound={handleOpenNewRound}
             onImportGarmin={() => setGarminImportOpen(true)}
+            onClearAllRounds={handleClearAllRounds}
           />
         ) : activeTab === 'analytics' ? (
           <AnalyticsView
@@ -472,7 +554,7 @@ export default function App() {
                 </div>
                 <p className="text-xs text-[#8DA398] mt-2 font-mono tabular-nums">
                   {analytics.bestRound
-                    ? `Best: ${analytics.bestRound.totalScore} (${formatToPar(analytics.bestRound.totalScore - analytics.bestRound.coursePar)}) · ${formatShortDate(analytics.bestRound.playedAt)}`
+                    ? `Best: ${analytics.bestRound.totalScore} (${formatToPar(analytics.bestRound.totalScore - analytics.bestRound.coursePar)}) · ${formatDateWithYear(analytics.bestRound.playedAt)}`
                     : 'No rounds recorded'}
                 </p>
               </div>
@@ -655,6 +737,7 @@ export default function App() {
             <div className="space-y-3">
               <RoundLedgerTable
                 rounds={filteredRounds}
+                allRounds={rounds}
                 compact
                 onInspectRound={(r) => setInspectedRoundId(r.id)}
                 onLogRound={handleOpenNewRound}
@@ -681,6 +764,7 @@ export default function App() {
         courses={courses}
         onClose={() => setScorecardOpen(false)}
         onSave={handleSaveRound}
+        onAddTeeBox={handleAddTeeBox}
         onOpenGarminImport={() => setGarminImportOpen(true)}
       />
 

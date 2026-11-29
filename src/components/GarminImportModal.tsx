@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Upload, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Layers, Upload, X } from 'lucide-react';
 import { fetchGarminUrlApi, importRoundsBatchApi } from '../api/golfApi.ts';
 import type { CourseTemplate, GolfRound, GolfRoundPayload } from '../types/golf.ts';
 import {
+  buildGarminBatchConsoleSnippet,
   buildGarminConsoleSnippet,
   extractGarminScorecardId,
   findMatchingCourse,
   isDuplicateRound,
+  normalizeCourseNameKey,
   parseGarminInput,
 } from '../utils/garminParser.ts';
 import { formatToPar } from '../utils/golfStats.ts';
@@ -19,7 +21,7 @@ interface GarminImportModalProps {
   onImported: (importedCount: number) => Promise<void>;
 }
 
-type ImportTab = 'url' | 'file';
+type ImportTab = 'batch' | 'url' | 'file';
 
 export function GarminImportModal({
   isOpen,
@@ -28,32 +30,40 @@ export function GarminImportModal({
   onClose,
   onImported,
 }: GarminImportModalProps) {
-  const [tab, setTab] = useState<ImportTab>('url');
+  const [tab, setTab] = useState<ImportTab>('batch');
   const [garminUrl, setGarminUrl] = useState('');
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [rawText, setRawText] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [copiedBatchScript, setCopiedBatchScript] = useState(false);
   const [showScriptPreview, setShowScriptPreview] = useState(false);
+  const [showBatchScriptPreview, setShowBatchScriptPreview] = useState(false);
   const [selectedIndexes, setSelectedIndexes] = useState<Record<number, boolean>>({});
   const [courseMappings, setCourseMappings] = useState<Record<number, string>>({});
   const [customCourseNames, setCustomCourseNames] = useState<Record<number, string>>({});
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
-    setTab('url');
+    setTab('batch');
     setGarminUrl('');
     setAuthNotice(null);
     setUrlError(null);
     setRawText('');
+    setUploadedFileName(null);
     setCopiedScript(false);
+    setCopiedBatchScript(false);
     setShowScriptPreview(false);
+    setShowBatchScriptPreview(false);
     setSelectedIndexes({});
     setCourseMappings({});
     setCustomCourseNames({});
+    setImportProgress(null);
     setImportError(null);
   }, [isOpen]);
 
@@ -65,6 +75,11 @@ export function GarminImportModal({
   const consoleSnippet = useMemo(
     () => buildGarminConsoleSnippet(detectedScorecardId),
     [detectedScorecardId],
+  );
+
+  const batchConsoleSnippet = useMemo(
+    () => buildGarminBatchConsoleSnippet(),
+    [],
   );
 
   const scorecardPageUrl = useMemo(() => {
@@ -94,11 +109,11 @@ export function GarminImportModal({
     const nextCustom: Record<number, string> = {};
 
     parsedResult.rounds.forEach((r, idx) => {
-      const matched = findMatchingCourse(r.courseName, r.holeCount, courses);
+      const matched = findMatchingCourse(r.courseName, r.holeCount, courses, r.teeName);
       nextMap[idx] = matched ? String(matched.id) : 'custom';
       nextCustom[idx] = r.courseName;
       const effectiveRound: GolfRoundPayload = matched
-        ? { ...r, courseId: matched.id, courseName: matched.name, teeName: matched.teeName }
+        ? { ...r, courseId: matched.id, courseName: matched.name }
         : r;
       nextSel[idx] = !isDuplicateRound(effectiveRound, existingRounds);
     });
@@ -114,13 +129,19 @@ export function GarminImportModal({
       if (mapping !== 'custom') {
         const matchedCourse = courses.find((c) => String(c.id) === mapping);
         if (matchedCourse) {
+          const teeKey = normalizeCourseNameKey(r.teeName);
+          const matchedTee = matchedCourse.teeBoxes.find(
+            (tb) => normalizeCourseNameKey(tb.name) === teeKey,
+          );
+          const fallbackRating = matchedTee?.courseRating ?? matchedCourse.courseRating;
+          const fallbackSlope = matchedTee?.slopeRating ?? matchedCourse.slopeRating;
           return {
             ...r,
             courseId: matchedCourse.id,
             courseName: matchedCourse.name,
-            teeName: matchedCourse.teeName,
-            courseRating: r.courseRating === r.coursePar ? matchedCourse.courseRating : r.courseRating,
-            slopeRating: r.slopeRating === 113 ? matchedCourse.slopeRating : r.slopeRating,
+            teeName: matchedTee?.name ?? r.teeName,
+            courseRating: r.courseRating === r.coursePar ? fallbackRating : r.courseRating,
+            slopeRating: r.slopeRating === 113 ? fallbackSlope : r.slopeRating,
           };
         }
       }
@@ -132,6 +153,18 @@ export function GarminImportModal({
       };
     });
   }, [parsedResult.rounds, courseMappings, customCourseNames, courses]);
+
+  const duplicateFlags = useMemo(
+    () => resolvedRounds.map((r) => isDuplicateRound(r, existingRounds)),
+    [resolvedRounds, existingRounds],
+  );
+
+  const newRoundsCount = useMemo(
+    () => duplicateFlags.filter((isDup) => !isDup).length,
+    [duplicateFlags],
+  );
+
+  const duplicateCount = resolvedRounds.length - newRoundsCount;
 
   if (!isOpen) return null;
 
@@ -178,16 +211,29 @@ export function GarminImportModal({
     }
   };
 
+  const handleCopyBatchSnippet = async () => {
+    setImportError(null);
+    try {
+      await navigator.clipboard.writeText(batchConsoleSnippet);
+      setCopiedBatchScript(true);
+      window.setTimeout(() => setCopiedBatchScript(false), 2500);
+    } catch {
+      setShowBatchScriptPreview(true);
+      setImportError('Clipboard write blocked—copy the batch script shown below manually.');
+    }
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setImportError(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setImportError('File size must be under 2 MB.');
+    if (file.size > 15 * 1024 * 1024) {
+      setImportError('File size must be under 15 MB.');
       return;
     }
     try {
       const content = await file.text();
+      setUploadedFileName(file.name);
       setRawText(content);
     } catch {
       setImportError('Could not read the selected file.');
@@ -199,18 +245,42 @@ export function GarminImportModal({
     setImportError(null);
     try {
       setImporting(true);
-      const saved = await importRoundsBatchApi(selectedRounds);
+      setImportProgress(`Importing 0 / ${selectedRounds.length}...`);
+      const saved = await importRoundsBatchApi(selectedRounds, (done, total) => {
+        setImportProgress(`Importing ${done} / ${total}...`);
+      });
       await onImported(saved.length);
       onClose();
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Failed to import rounds');
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
   const toggleIndex = (idx: number) => {
     setSelectedIndexes((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  };
+
+  const selectNewOnly = () => {
+    const next: Record<number, boolean> = {};
+    duplicateFlags.forEach((isDup, idx) => {
+      next[idx] = !isDup;
+    });
+    setSelectedIndexes(next);
+  };
+
+  const selectAll = () => {
+    const next: Record<number, boolean> = {};
+    resolvedRounds.forEach((_r, idx) => {
+      next[idx] = true;
+    });
+    setSelectedIndexes(next);
+  };
+
+  const clearSelection = () => {
+    setSelectedIndexes({});
   };
 
   return (
@@ -227,7 +297,7 @@ export function GarminImportModal({
               Import from Garmin Connect
             </h2>
             <p className="text-xs text-[#B4C4BC] mt-0.5">
-              Import single scorecards or multi-round Garmin exports—no Garmin password required.
+              Batch export all your Garmin golf rounds to JSON or import a single scorecard—no Garmin password required.
             </p>
           </div>
           <button
@@ -241,7 +311,19 @@ export function GarminImportModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-[#081C15]">
-          <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
+          <div className="inline-flex flex-wrap p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg gap-1">
+            <button
+              type="button"
+              onClick={() => setTab('batch')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                tab === 'batch'
+                  ? 'bg-[#F5C451] text-[#081C15] font-semibold'
+                  : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Batch All Rounds
+            </button>
             <button
               type="button"
               onClick={() => setTab('url')}
@@ -251,7 +333,7 @@ export function GarminImportModal({
                   : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
               }`}
             >
-              Garmin URL & Quick Copy
+              Single Scorecard URL
             </button>
             <button
               type="button"
@@ -266,7 +348,117 @@ export function GarminImportModal({
             </button>
           </div>
 
-          {tab === 'url' ? (
+          {tab === 'batch' ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl border border-[#1F4A38] bg-[#0D281E] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#F5C451]">
+                      1. Export All Rounds from Logged-In Garmin Connect
+                    </h3>
+                    <p className="text-xs text-[#B4C4BC] mt-0.5">
+                      Fetches your complete Garmin golf history (scores, hole-by-hole stats, and course names) into one downloadable JSON file.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="https://connect.garmin.com/app/scorecards"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[36px] px-3 inline-flex items-center gap-1.5 text-xs font-medium text-[#E6ECE9] bg-[#123528] hover:bg-[#163F2F] border border-[#1F4A38] rounded-lg"
+                    >
+                      Open Garmin Scorecards
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleCopyBatchSnippet}
+                      className="min-h-[36px] px-3.5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg cursor-pointer"
+                    >
+                      {copiedBatchScript ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copied All-Rounds Script
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy All-Rounds Script
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <ol className="text-xs text-[#B4C4BC] space-y-1.5 list-decimal list-inside bg-[#081C15] p-3.5 rounded-lg border border-[#1F4A38]">
+                  <li>
+                    Open your logged-in <span className="font-mono text-[#E6ECE9]">connect.garmin.com</span> tab using <span className="text-[#E6ECE9] font-medium">Open Garmin Scorecards</span>.
+                  </li>
+                  <li>
+                    Open DevTools Console (<span className="font-mono text-[#E6ECE9]">F12</span> or <span className="font-mono text-[#E6ECE9]">Cmd+Option+J</span>), paste the copied script (type <span className="font-mono text-[#E6ECE9]">allow pasting</span> if Chrome prompts), and press <span className="font-mono text-[#E6ECE9]">Enter</span>.
+                  </li>
+                  <li>
+                    Wait for the top-right bar on Garmin to finish loading your rounds, then click <span className="font-mono text-[#F5C451]">Download All Rounds (.json)</span> (or <span className="font-mono text-[#E6ECE9]">Copy All JSON</span>).
+                  </li>
+                </ol>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowBatchScriptPreview((prev) => !prev)}
+                    className="text-[11px] font-medium text-[#F5C451] hover:underline cursor-pointer"
+                  >
+                    {showBatchScriptPreview ? 'Hide all-rounds script' : 'View all-rounds script code'}
+                  </button>
+                  {showBatchScriptPreview && (
+                    <pre className="mt-2 p-3 rounded-lg bg-[#081C15] border border-[#1F4A38] text-[11px] font-mono text-[#E6ECE9] overflow-x-auto max-h-56 select-all">
+                      {batchConsoleSnippet}
+                    </pre>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[#1F4A38] bg-[#0D281E] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#E6ECE9]">
+                      2. Batch Upload JSON File or Paste Export
+                    </h3>
+                    <p className="text-xs text-[#B4C4BC] mt-0.5">
+                      Duplicates already stored in your SQLite ledger are automatically unchecked below.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 justify-center min-h-[38px] px-4 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg cursor-pointer shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadedFileName ? 'Replace .json File' : 'Upload Batch .json File'}
+                    <input
+                      type="file"
+                      accept=".json,.csv,application/json,text/csv"
+                      onChange={handleFileUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+
+                {uploadedFileName && (
+                  <p className="text-xs text-[#4ADE80] font-mono">
+                    Loaded file: {uploadedFileName}
+                  </p>
+                )}
+
+                <textarea
+                  rows={4}
+                  value={rawText}
+                  onChange={(e) => {
+                    setUploadedFileName(null);
+                    setRawText(e.target.value);
+                  }}
+                  placeholder='Upload your garmin-all-rounds-*.json above, or paste copied batch JSON here...'
+                  className="w-full p-3 text-xs font-mono bg-[#081C15] border border-[#1F4A38] rounded-xl text-[#E6ECE9] placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+                />
+              </div>
+            </div>
+          ) : tab === 'url' ? (
             <div className="space-y-4">
               <div className="p-4 rounded-xl border border-[#1F4A38] bg-[#0D281E] space-y-3">
                 <label className="block text-xs font-medium text-[#E6ECE9]">
@@ -393,7 +585,7 @@ export function GarminImportModal({
                   Upload Garmin Connect Golf Export (.json or .csv)
                 </p>
                 <p className="text-xs text-[#B4C4BC] mt-1">
-                  Supports Garmin Data Export Golf-Scorecard JSON files, Garmin API JSON arrays, or Garmin Golf CSV exports.
+                  Supports Fairway Ledger batch exports, Garmin Data Export Golf-Scorecard JSON files, or Garmin Golf CSV exports (up to 15 MB).
                 </p>
               </div>
               <label className="inline-flex items-center justify-center min-h-[40px] px-4 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg cursor-pointer">
@@ -405,6 +597,11 @@ export function GarminImportModal({
                   className="sr-only"
                 />
               </label>
+              {uploadedFileName && (
+                <p className="text-xs text-[#4ADE80] font-mono">
+                  Loaded: {uploadedFileName}
+                </p>
+              )}
             </div>
           )}
 
@@ -424,23 +621,50 @@ export function GarminImportModal({
 
           {parsedResult.rounds.length > 0 && (
             <div className="border border-[#1F4A38] rounded-xl overflow-hidden bg-[#0D281E]">
-              <div className="px-4 py-3 bg-[#123528] border-b border-[#1F4A38] flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#F5C451]">
-                  Parsed Garmin Rounds ({parsedResult.rounds.length})
-                </span>
-                <span className="font-mono tabular-nums text-[#B4C4BC]">
-                  {selectedRounds.length} selected for SQLite import
-                </span>
+              <div className="px-4 py-3 bg-[#123528] border-b border-[#1F4A38] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-semibold text-[#F5C451]">
+                    Parsed Garmin Rounds ({parsedResult.rounds.length})
+                  </span>
+                  <span className="font-mono tabular-nums text-[#B4C4BC]">
+                    {newRoundsCount} new{duplicateCount > 0 ? ` · ${duplicateCount} already in ledger` : ''} · {selectedRounds.length} selected
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={selectNewOnly}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-[#081C15] hover:bg-[#163F2F] text-[#E6ECE9] border border-[#1F4A38] rounded-md cursor-pointer"
+                  >
+                    Select New Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={selectAll}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-[#081C15] hover:bg-[#163F2F] text-[#E6ECE9] border border-[#1F4A38] rounded-md cursor-pointer"
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-[#081C15] hover:bg-[#163F2F] text-[#B4C4BC] border border-[#1F4A38] rounded-md cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto max-h-[380px]">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead>
+                  <thead className="sticky top-0 bg-[#123528] z-10">
                     <tr className="border-b border-[#1F4A38] text-[#B4C4BC]">
                       <th className="py-2 px-3 w-10">Import</th>
                       <th className="py-2 px-3">Date</th>
                       <th className="py-2 px-3">Course</th>
+                      <th className="py-2 px-3">Tee</th>
                       <th className="py-2 px-3 text-right">Holes</th>
                       <th className="py-2 px-3 text-right">Score</th>
+                      <th className="py-2 px-3 text-right">FIR</th>
                       <th className="py-2 px-3 text-right">Putts</th>
                       <th className="py-2 px-3 text-right">Penalties</th>
                       <th className="py-2 px-3 text-right">Detail</th>
@@ -448,7 +672,7 @@ export function GarminImportModal({
                   </thead>
                   <tbody className="divide-y divide-[#1F4A38] font-mono tabular-nums">
                     {resolvedRounds.map((r, idx) => {
-                      const dup = isDuplicateRound(r, existingRounds);
+                      const dup = duplicateFlags[idx];
                       const checked = Boolean(selectedIndexes[idx]);
                       const mapping = courseMappings[idx] ?? 'custom';
                       const toPar = r.totalScore - r.coursePar;
@@ -479,12 +703,27 @@ export function GarminImportModal({
                             <div className="space-y-1.5">
                               <select
                                 value={mapping}
-                                onChange={(e) =>
-                                  setCourseMappings((prev) => ({
-                                    ...prev,
-                                    [idx]: e.target.value,
-                                  }))
-                                }
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  const sourceNameKey = normalizeCourseNameKey(
+                                    parsedResult.rounds[idx]?.courseName ?? '',
+                                  );
+                                  setCourseMappings((prev) => {
+                                    const updated = { ...prev, [idx]: nextVal };
+                                    if (nextVal !== 'custom' && sourceNameKey) {
+                                      parsedResult.rounds.forEach((other, otherIdx) => {
+                                        if (
+                                          otherIdx !== idx &&
+                                          (prev[otherIdx] ?? 'custom') === 'custom' &&
+                                          normalizeCourseNameKey(other.courseName) === sourceNameKey
+                                        ) {
+                                          updated[otherIdx] = nextVal;
+                                        }
+                                      });
+                                    }
+                                    return updated;
+                                  });
+                                }}
                                 aria-label={`Course mapping for round ${idx + 1}`}
                                 className="w-full h-8 px-2 text-xs bg-[#081C15] border border-[#1F4A38] rounded-md text-[#E6ECE9] focus:outline-none focus:ring-1 focus:ring-[#F5C451]"
                               >
@@ -493,7 +732,7 @@ export function GarminImportModal({
                                 </option>
                                 {courses.map((c) => (
                                   <option key={c.id} value={String(c.id)}>
-                                    Existing: {c.name} ({c.teeName} · {c.holeCount}H)
+                                    Existing: {c.name} ({c.holeCount}H · {c.teeBoxes.length} tee{c.teeBoxes.length === 1 ? '' : 's'})
                                   </option>
                                 ))}
                               </select>
@@ -534,11 +773,19 @@ export function GarminImportModal({
                               </div>
                             </div>
                           </td>
+                          <td className="py-3 px-3 font-sans text-[#E6ECE9] whitespace-nowrap">
+                            {r.teeName}
+                          </td>
                           <td className="py-3 px-3 text-right text-[#B4C4BC]">
                             {r.holeCount}H
                           </td>
                           <td className="py-3 px-3 text-right text-[#E6ECE9] font-semibold">
                             {r.totalScore} ({formatToPar(toPar)})
+                          </td>
+                          <td className="py-3 px-3 text-right text-[#B4C4BC]">
+                            {r.fairwaysHit !== null && r.fairwaysPossible
+                              ? `${r.fairwaysHit}/${r.fairwaysPossible}`
+                              : '—'}
                           </td>
                           <td className="py-3 px-3 text-right text-[#E6ECE9]">
                             {r.totalPutts ?? '—'}
@@ -582,7 +829,7 @@ export function GarminImportModal({
               className="min-h-[40px] px-5 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
             >
               {importing
-                ? 'Importing...'
+                ? importProgress || 'Importing...'
                 : `Import ${selectedRounds.length} Round${selectedRounds.length === 1 ? '' : 's'}`}
             </button>
           </div>

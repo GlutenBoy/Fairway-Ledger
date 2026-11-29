@@ -1,4 +1,6 @@
 import type {
+  CourseTeeBox,
+  CourseTeeBoxPayload,
   CourseTemplate,
   CourseTemplatePayload,
   GolfRound,
@@ -83,6 +85,45 @@ export async function saveCourseApi(payload: CourseTemplatePayload): Promise<Cou
   return data.course;
 }
 
+export async function addCourseTeeBoxApi(
+  courseId: number,
+  payload: CourseTeeBoxPayload,
+): Promise<{ course: CourseTemplate; teeBox: CourseTeeBox }> {
+  return handleResponse<{ course: CourseTemplate; teeBox: CourseTeeBox }>(
+    await fetch(`/api/courses/${courseId}/tee-boxes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function updateCourseTeeBoxApi(
+  courseId: number,
+  teeBoxId: number,
+  payload: CourseTeeBoxPayload,
+): Promise<{ course: CourseTemplate; teeBox: CourseTeeBox }> {
+  return handleResponse<{ course: CourseTemplate; teeBox: CourseTeeBox }>(
+    await fetch(`/api/courses/${courseId}/tee-boxes/${teeBoxId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function deleteCourseTeeBoxApi(
+  courseId: number,
+  teeBoxId: number,
+): Promise<CourseTemplate> {
+  const data = await handleResponse<{ course: CourseTemplate }>(
+    await fetch(`/api/courses/${courseId}/tee-boxes/${teeBoxId}`, {
+      method: 'DELETE',
+    }),
+  );
+  return data.course;
+}
+
 export async function deleteCourseApi(
   id: number,
   deleteRounds = true,
@@ -92,6 +133,33 @@ export async function deleteCourseApi(
       method: 'DELETE',
     }),
   );
+}
+
+export async function mergeDuplicateCoursesApi(): Promise<{
+  mergedGroups: number;
+  removedCourses: number;
+  updatedRounds: number;
+  courses: CourseTemplate[];
+  rounds: GolfRound[];
+}> {
+  return handleResponse<{
+    mergedGroups: number;
+    removedCourses: number;
+    updatedRounds: number;
+    courses: CourseTemplate[];
+    rounds: GolfRound[];
+  }>(await fetch('/api/courses/merge-duplicates', { method: 'POST' }));
+}
+
+export async function clearCoursesApi(): Promise<{
+  deletedCoursesCount: number;
+  deletedRoundsCount: number;
+}> {
+  return handleResponse<{
+    deleted: boolean;
+    deletedCoursesCount: number;
+    deletedRoundsCount: number;
+  }>(await fetch('/api/courses', { method: 'DELETE' }));
 }
 
 export interface GarminUrlFetchResult {
@@ -112,13 +180,25 @@ export async function fetchGarminUrlApi(url: string): Promise<GarminUrlFetchResu
   );
 }
 
-export async function importRoundsBatchApi(rounds: GolfRoundPayload[]): Promise<GolfRound[]> {
-  const data = await handleResponse<{ rounds: GolfRound[] }>(
-    await fetch('/api/import/rounds', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rounds }),
-    }),
-  );
-  return data.rounds;
+export async function importRoundsBatchApi(
+  rounds: GolfRoundPayload[],
+  onProgress?: (importedSoFar: number, total: number) => void,
+): Promise<GolfRound[]> {
+  const chunkSize = 50;
+  const imported: GolfRound[] = [];
+
+  for (let i = 0; i < rounds.length; i += chunkSize) {
+    const chunk = rounds.slice(i, i + chunkSize);
+    const data = await handleResponse<{ rounds: GolfRound[] }>(
+      await fetch('/api/import/rounds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rounds: chunk }),
+      }),
+    );
+    imported.push(...data.rounds);
+    onProgress?.(imported.length, rounds.length);
+  }
+
+  return imported;
 }

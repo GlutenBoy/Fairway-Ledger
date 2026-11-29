@@ -1,28 +1,47 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownUp, Search } from 'lucide-react';
+import { ArrowDownUp, Search, Trash2 } from 'lucide-react';
 import type { GolfRound } from '../types/golf.ts';
-import { computeRoundDifferential, formatShortDate, formatToPar } from '../utils/golfStats.ts';
+import {
+  computeNetScoresByRoundId,
+  computeRoundDifferential,
+  formatDateWithYear,
+  formatToPar,
+} from '../utils/golfStats.ts';
 
 interface RoundLedgerTableProps {
   rounds: GolfRound[];
+  allRounds?: GolfRound[];
+  totalRoundsCount?: number;
   compact?: boolean;
   onInspectRound: (round: GolfRound) => void;
   onLogRound?: () => void;
   onImportGarmin?: () => void;
+  onClearAllRounds?: () => Promise<void>;
 }
 
-type SortKey = 'date' | 'score' | 'diff' | 'penalties';
+type SortKey = 'date' | 'score' | 'net' | 'diff' | 'penalties';
 
 export function RoundLedgerTable({
   rounds,
+  allRounds,
+  totalRoundsCount,
   compact = false,
   onInspectRound,
   onLogRound,
   onImportGarmin,
+  onClearAllRounds,
 }: RoundLedgerTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortAsc, setSortAsc] = useState(false);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const allRoundsCount = totalRoundsCount ?? allRounds?.length ?? rounds.length;
+
+  const netScoreMap = useMemo(
+    () => computeNetScoresByRoundId(allRounds ?? rounds),
+    [allRounds, rounds],
+  );
 
   const visibleRounds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -41,6 +60,10 @@ export function RoundLedgerTable({
         cmp = a.playedAt.localeCompare(b.playedAt) || a.id - b.id;
       } else if (sortKey === 'score') {
         cmp = a.totalScore - a.coursePar - (b.totalScore - b.coursePar);
+      } else if (sortKey === 'net') {
+        const na = netScoreMap.get(a.id)?.netToPar ?? Number.POSITIVE_INFINITY;
+        const nb = netScoreMap.get(b.id)?.netToPar ?? Number.POSITIVE_INFINITY;
+        cmp = na - nb;
       } else if (sortKey === 'diff') {
         cmp = computeRoundDifferential(a) - computeRoundDifferential(b);
       } else {
@@ -50,14 +73,14 @@ export function RoundLedgerTable({
     });
 
     return compact ? sorted.slice(0, 6) : sorted;
-  }, [rounds, searchQuery, sortKey, sortAsc, compact]);
+  }, [rounds, netScoreMap, searchQuery, sortKey, sortAsc, compact]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
       setSortAsc((prev) => !prev);
     } else {
       setSortKey(key);
-      setSortAsc(key === 'score' || key === 'diff' || key === 'penalties');
+      setSortAsc(key === 'score' || key === 'net' || key === 'diff' || key === 'penalties');
     }
   };
 
@@ -82,6 +105,17 @@ export function RoundLedgerTable({
                 className="h-9 px-3.5 text-xs font-medium text-[#E6ECE9] bg-[#123528] hover:bg-[#163F2F] border border-[#1F4A38] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Import Garmin
+              </button>
+            )}
+            {onClearAllRounds && allRoundsCount > 0 && (
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => setConfirmDeleteAll(true)}
+                className="h-9 px-3.5 inline-flex items-center gap-1.5 text-xs font-medium text-[#FCA5A5] bg-[#123528] border border-[#F87171]/40 hover:bg-[#7F1D1D]/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete All Rounds
               </button>
             )}
             <div className="relative w-full sm:w-64">
@@ -148,6 +182,16 @@ export function RoundLedgerTable({
                 <th className="py-2.5 px-4 whitespace-nowrap text-right">
                   <button
                     type="button"
+                    onClick={() => toggleSort('net')}
+                    className="inline-flex items-center gap-1 hover:text-[#F5C451] cursor-pointer ml-auto"
+                  >
+                    Net
+                    <ArrowDownUp className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-4 whitespace-nowrap text-right">
+                  <button
+                    type="button"
                     onClick={() => toggleSort('diff')}
                     className="inline-flex items-center gap-1 hover:text-[#F5C451] cursor-pointer ml-auto"
                   >
@@ -173,6 +217,7 @@ export function RoundLedgerTable({
             <tbody className="divide-y divide-[#1F4A38] text-sm">
               {visibleRounds.map((round) => {
                 const toPar = round.totalScore - round.coursePar;
+                const netInfo = netScoreMap.get(round.id) ?? null;
                 const diff = computeRoundDifferential(round);
                 const firStr =
                   round.fairwaysHit !== null && round.fairwaysPossible
@@ -190,7 +235,7 @@ export function RoundLedgerTable({
                     className="h-[44px] hover:bg-[#163F2F] transition-colors cursor-pointer"
                   >
                     <td className="py-2.5 px-5 font-mono text-xs tabular-nums text-[#B4C4BC] whitespace-nowrap">
-                      {formatShortDate(round.playedAt)}
+                      {formatDateWithYear(round.playedAt)}
                     </td>
                     <td className="py-2.5 px-4 whitespace-nowrap">
                       <span className="font-medium text-[#E6ECE9]">{round.courseName}</span>
@@ -210,6 +255,29 @@ export function RoundLedgerTable({
                       >
                         ({formatToPar(toPar)})
                       </span>
+                    </td>
+                    <td
+                      className="py-2.5 px-4 text-right font-mono tabular-nums whitespace-nowrap"
+                      title={
+                        netInfo
+                          ? `Course HCP ${netInfo.courseHandicap} (Index ${netInfo.handicapIndexUsed.toFixed(1)})`
+                          : 'Need at least 3 rounds to calculate Handicap Index'
+                      }
+                    >
+                      {netInfo ? (
+                        <>
+                          <span className="font-semibold text-[#E6ECE9]">{netInfo.netScore}</span>
+                          <span
+                            className={`ml-1.5 text-xs ${
+                              netInfo.netToPar <= 0 ? 'text-[#4ADE80] font-medium' : 'text-[#B4C4BC]'
+                            }`}
+                          >
+                            ({formatToPar(netInfo.netToPar)})
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-xs text-[#8DA398]">—</span>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums text-[#B4C4BC] whitespace-nowrap">
                       {diff}
@@ -237,6 +305,63 @@ export function RoundLedgerTable({
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {confirmDeleteAll && onClearAllRounds && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-all-rounds-title"
+        >
+          <div className="bg-[#0D281E] border border-[#1F4A38] rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
+            <div>
+              <h3 id="delete-all-rounds-title" className="text-base font-semibold text-[#F5C451]">
+                Delete all {allRoundsCount} round{allRoundsCount === 1 ? '' : 's'}?
+              </h3>
+              <p className="text-xs text-[#B4C4BC] mt-1">
+                Your saved course templates and tee boxes will be kept intact.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-lg border border-[#F87171]/40 bg-[#7F1D1D]/30 text-xs text-[#E6ECE9] leading-relaxed">
+              This will{' '}
+              <strong className="text-[#FCA5A5]">
+                permanently delete all {allRoundsCount} logged round{allRoundsCount === 1 ? '' : 's'}
+              </strong>{' '}
+              and hole-by-hole stats from your SQLite database. This cannot be undone.
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => setConfirmDeleteAll(false)}
+                className="min-h-[40px] px-4 text-xs font-medium text-[#B4C4BC] hover:text-[#E6ECE9] border border-[#1F4A38] rounded-lg bg-[#081C15] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={async () => {
+                  try {
+                    setDeletingAll(true);
+                    await onClearAllRounds();
+                    setConfirmDeleteAll(false);
+                  } finally {
+                    setDeletingAll(false);
+                  }
+                }}
+                className="min-h-[40px] px-4 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {deletingAll
+                  ? 'Deleting...'
+                  : `Delete All ${allRoundsCount} Round${allRoundsCount === 1 ? '' : 's'}`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

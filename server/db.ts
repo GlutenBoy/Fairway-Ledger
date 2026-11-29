@@ -2,6 +2,8 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import type {
+  CourseTeeBox,
+  CourseTeeBoxPayload,
   CourseTemplate,
   CourseTemplatePayload,
   FairwayResult,
@@ -10,6 +12,11 @@ import type {
   HoleCount,
   HoleRecord,
 } from '../src/types/golf.ts';
+import {
+  canonicalCourseNameKey,
+  findMatchingCourse,
+  normalizeCourseNameKey,
+} from '../src/utils/garminParser.ts';
 
 const dataDir = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -75,7 +82,53 @@ db.exec(`
     gir INTEGER NOT NULL CHECK (gir IN (0, 1)),
     UNIQUE(round_id, hole_number)
   );
+
+  CREATE TABLE IF NOT EXISTS course_tee_boxes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    course_rating REAL NOT NULL,
+    slope_rating INTEGER NOT NULL,
+    hole_pars TEXT,
+    UNIQUE(course_id, name COLLATE NOCASE)
+  );
 `);
+
+// Add hole_pars column to existing course_tee_boxes tables if missing (idempotent)
+const teeBoxColumns = db.prepare(`PRAGMA table_info(course_tee_boxes)`).all() as Array<{ name: string }>;
+if (!teeBoxColumns.some((col) => col.name === 'hole_pars')) {
+  db.exec(`ALTER TABLE course_tee_boxes ADD COLUMN hole_pars TEXT;`);
+}
+
+// Backfill course_tee_boxes from existing courses and rounds (idempotent)
+db.exec(`
+  INSERT OR IGNORE INTO course_tee_boxes (course_id, name, course_rating, slope_rating, hole_pars)
+  SELECT id, COALESCE(NULLIF(TRIM(tee_name), ''), 'White'), course_rating, slope_rating, hole_pars
+  FROM courses;
+
+  INSERT OR IGNORE INTO course_tee_boxes (course_id, name, course_rating, slope_rating, hole_pars)
+  SELECT r.course_id, COALESCE(NULLIF(TRIM(r.tee_name), ''), 'White'), r.course_rating, r.slope_rating, c.hole_pars
+  FROM rounds r
+  JOIN courses c ON c.id = r.course_id
+  WHERE r.course_id IS NOT NULL;
+
+  UPDATE course_tee_boxes
+  SET hole_pars = (SELECT c.hole_pars FROM courses c WHERE c.id = course_tee_boxes.course_id)
+  WHERE hole_pars IS NULL OR TRIM(hole_pars) = '';
+`);
+
+// Clear false 0% fairway stats on previously imported detailed rounds where no fairways were tracked
+db.prepare(`
+  UPDATE rounds
+  SET fairways_hit = NULL, fairways_possible = NULL
+  WHERE entry_mode = 'detailed'
+    AND fairways_hit = 0
+    AND EXISTS (SELECT 1 FROM holes h WHERE h.round_id = rounds.id)
+    AND NOT EXISTS (
+      SELECT 1 FROM holes h
+      WHERE h.round_id = rounds.id AND h.par != 3 AND h.fairway != 'na'
+    )
+`).run();
 
 interface RawCourseRow {
   id: number;
@@ -121,24 +174,77 @@ interface RawHoleRow {
   gir: number;
 }
 
-function mapCourse(row: RawCourseRow): CourseTemplate {
-  let parsedPars: Array<3 | 4 | 5> = [];
-  try {
-    const raw = JSON.parse(row.hole_pars) as unknown;
-    if (Array.isArray(raw)) {
-      parsedPars = raw.map((val) => (val === 3 || val === 5 ? val : 4));
+interface RawTeeBoxRow {
+  id: number;
+  course_id: number;
+  name: string;
+  course_rating: number;
+  slope_rating: number;
+  hole_pars: string | null;
+}
+
+function parseHoleParsJson(
+  rawJson: string | null | undefined,
+  holeCount: number,
+  fallback?: Array<3 | 4 | 5>,
+): Array<3 | 4 | 5> {
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as unknown;
+      if (Array.isArray(parsed) && parsed.length === holeCount) {
+        return parsed.map((val) => (val === 3 || val === 5 ? val : 4));
+      }
+    } catch {
+      // Fall through to fallback
     }
-  } catch {
-    parsedPars = Array.from({ length: row.hole_count }, () => 4);
   }
+  if (fallback && fallback.length === holeCount) {
+    return [...fallback];
+  }
+  return Array.from({ length: holeCount }, () => 4);
+}
+
+function mapTeeBox(
+  row: RawTeeBoxRow,
+  holeCount: number,
+  fallbackPars?: Array<3 | 4 | 5>,
+): CourseTeeBox {
+  return {
+    id: row.id,
+    courseId: row.course_id,
+    name: row.name,
+    courseRating: row.course_rating,
+    slopeRating: row.slope_rating,
+    holePars: parseHoleParsJson(row.hole_pars, holeCount, fallbackPars),
+  };
+}
+
+function mapCourse(row: RawCourseRow, rawTeeBoxes: RawTeeBoxRow[]): CourseTemplate {
+  const holeCount: HoleCount = row.hole_count === 9 ? 9 : 18;
+  const parsedPars = parseHoleParsJson(row.hole_pars, holeCount);
+  const mappedTeeBoxes = rawTeeBoxes.map((tb) => mapTeeBox(tb, holeCount, parsedPars));
+  const normalizedTeeBoxes =
+    mappedTeeBoxes.length > 0
+      ? mappedTeeBoxes
+      : [
+          {
+            id: 0,
+            courseId: row.id,
+            name: row.tee_name || 'White',
+            courseRating: row.course_rating,
+            slopeRating: row.slope_rating,
+            holePars: parsedPars,
+          },
+        ];
   return {
     id: row.id,
     name: row.name,
     teeName: row.tee_name,
-    holeCount: row.hole_count === 9 ? 9 : 18,
+    holeCount,
     courseRating: row.course_rating,
     slopeRating: row.slope_rating,
     holePars: parsedPars,
+    teeBoxes: normalizedTeeBoxes,
     updatedAt: row.updated_at,
   };
 }
@@ -181,11 +287,287 @@ function mapRound(row: RawRoundRow, holes: HoleRecord[]): GolfRound {
   };
 }
 
+function listRawTeeBoxesForCourse(courseId: number): RawTeeBoxRow[] {
+  return db
+    .prepare(
+      'SELECT * FROM course_tee_boxes WHERE course_id = ? ORDER BY course_rating DESC, slope_rating DESC, name ASC',
+    )
+    .all(courseId) as RawTeeBoxRow[];
+}
+
+export function getCourseById(courseId: number): CourseTemplate | null {
+  const row = db.prepare('SELECT * FROM courses WHERE id = ?').get(courseId) as RawCourseRow | undefined;
+  if (!row) return null;
+  return mapCourse(row, listRawTeeBoxesForCourse(row.id));
+}
+
 export function listCourses(): CourseTemplate[] {
   const rows = db
     .prepare('SELECT * FROM courses ORDER BY updated_at DESC, name ASC')
     .all() as RawCourseRow[];
-  return rows.map(mapCourse);
+  if (rows.length === 0) return [];
+
+  const teeRows = db
+    .prepare(
+      'SELECT * FROM course_tee_boxes ORDER BY course_id ASC, course_rating DESC, slope_rating DESC, name ASC',
+    )
+    .all() as RawTeeBoxRow[];
+
+  const teeBoxesByCourse = new Map<number, RawTeeBoxRow[]>();
+  for (const tr of teeRows) {
+    const list = teeBoxesByCourse.get(tr.course_id);
+    if (list) list.push(tr);
+    else teeBoxesByCourse.set(tr.course_id, [tr]);
+  }
+
+  return rows.map((row) => mapCourse(row, teeBoxesByCourse.get(row.id) ?? []));
+}
+
+function ensureCourseTeeBox(
+  courseId: number,
+  name: string,
+  courseRating: number,
+  slopeRating: number,
+  overwriteExisting = false,
+  holePars?: Array<3 | 4 | 5>,
+): CourseTeeBox {
+  const courseRow = db
+    .prepare('SELECT hole_count, hole_pars FROM courses WHERE id = ?')
+    .get(courseId) as { hole_count: number; hole_pars: string } | undefined;
+  const holeCount = courseRow?.hole_count === 9 ? 9 : 18;
+  const courseFallbackPars = parseHoleParsJson(courseRow?.hole_pars, holeCount);
+  const resolvedHolePars =
+    holePars && holePars.length === holeCount ? holePars : courseFallbackPars;
+  const resolvedParsJson = JSON.stringify(resolvedHolePars);
+
+  const cleanName = name.trim().slice(0, 40) || 'White';
+  const existingRows = db
+    .prepare('SELECT * FROM course_tee_boxes WHERE course_id = ?')
+    .all(courseId) as RawTeeBoxRow[];
+
+  const targetKey = normalizeCourseNameKey(cleanName);
+  const existing = existingRows.find(
+    (r) =>
+      r.name.trim().toLowerCase() === cleanName.toLowerCase() ||
+      (targetKey.length > 0 && normalizeCourseNameKey(r.name) === targetKey),
+  );
+
+  if (existing) {
+    const shouldUpgradeDefault =
+      !overwriteExisting && existing.slope_rating === 113 && slopeRating !== 113;
+    const needsParsBackfill = !existing.hole_pars;
+    if (overwriteExisting || shouldUpgradeDefault || needsParsBackfill) {
+      const nextParsJson =
+        overwriteExisting && holePars && holePars.length === holeCount
+          ? resolvedParsJson
+          : existing.hole_pars || resolvedParsJson;
+      db.prepare(`
+        UPDATE course_tee_boxes
+        SET name = @name, course_rating = @courseRating, slope_rating = @slopeRating, hole_pars = @holePars
+        WHERE id = @id
+      `).run({
+        id: existing.id,
+        name: overwriteExisting ? cleanName : existing.name,
+        courseRating: overwriteExisting || shouldUpgradeDefault ? courseRating : existing.course_rating,
+        slopeRating: overwriteExisting || shouldUpgradeDefault ? slopeRating : existing.slope_rating,
+        holePars: nextParsJson,
+      });
+      const updated = db
+        .prepare('SELECT * FROM course_tee_boxes WHERE id = ?')
+        .get(existing.id) as RawTeeBoxRow;
+      return mapTeeBox(updated, holeCount, courseFallbackPars);
+    }
+    return mapTeeBox(existing, holeCount, courseFallbackPars);
+  }
+
+  const info = db
+    .prepare(`
+      INSERT INTO course_tee_boxes (course_id, name, course_rating, slope_rating, hole_pars)
+      VALUES (@courseId, @name, @courseRating, @slopeRating, @holePars)
+    `)
+    .run({
+      courseId,
+      name: cleanName,
+      courseRating,
+      slopeRating,
+      holePars: resolvedParsJson,
+    });
+
+  const inserted = db
+    .prepare('SELECT * FROM course_tee_boxes WHERE id = ?')
+    .get(Number(info.lastInsertRowid)) as RawTeeBoxRow;
+  return mapTeeBox(inserted, holeCount, courseFallbackPars);
+}
+
+export function upsertCourseTeeBox(
+  courseId: number,
+  payload: CourseTeeBoxPayload,
+): { course: CourseTemplate; teeBox: CourseTeeBox } | { error: string; status: number } {
+  const existingCourse = db
+    .prepare('SELECT * FROM courses WHERE id = ?')
+    .get(courseId) as RawCourseRow | undefined;
+  if (!existingCourse) return { error: 'Course not found', status: 404 };
+
+  if (payload.holePars && payload.holePars.length !== existingCourse.hole_count) {
+    return {
+      error: `Hole pars must contain exactly ${existingCourse.hole_count} entries for this course`,
+      status: 400,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const teeBox = db.transaction(() => {
+    const saved = ensureCourseTeeBox(
+      courseId,
+      payload.name,
+      payload.courseRating,
+      payload.slopeRating,
+      true,
+      payload.holePars,
+    );
+    if (existingCourse.tee_name.trim().toLowerCase() === saved.name.trim().toLowerCase()) {
+      db.prepare(
+        'UPDATE courses SET tee_name = ?, course_rating = ?, slope_rating = ?, hole_pars = ?, updated_at = ? WHERE id = ?',
+      ).run(
+        saved.name,
+        saved.courseRating,
+        saved.slopeRating,
+        JSON.stringify(saved.holePars),
+        now,
+        courseId,
+      );
+    } else {
+      db.prepare('UPDATE courses SET updated_at = ? WHERE id = ?').run(now, courseId);
+    }
+    return saved;
+  })();
+
+  const course = getCourseById(courseId);
+  if (!course) return { error: 'Course not found', status: 404 };
+  return { course, teeBox };
+}
+
+export function updateCourseTeeBox(
+  courseId: number,
+  teeBoxId: number,
+  payload: CourseTeeBoxPayload,
+): { course: CourseTemplate; teeBox: CourseTeeBox } | { error: string; status: number } {
+  const existingCourse = db
+    .prepare('SELECT * FROM courses WHERE id = ?')
+    .get(courseId) as RawCourseRow | undefined;
+  if (!existingCourse) return { error: 'Course not found', status: 404 };
+
+  const existingTee = db
+    .prepare('SELECT * FROM course_tee_boxes WHERE id = ? AND course_id = ?')
+    .get(teeBoxId, courseId) as RawTeeBoxRow | undefined;
+  if (!existingTee) return { error: 'Tee box not found', status: 404 };
+
+  if (payload.holePars && payload.holePars.length !== existingCourse.hole_count) {
+    return {
+      error: `Hole pars must contain exactly ${existingCourse.hole_count} entries for this course`,
+      status: 400,
+    };
+  }
+
+  const cleanName = payload.name.trim().slice(0, 40) || 'White';
+  const duplicate = db
+    .prepare(
+      'SELECT id FROM course_tee_boxes WHERE course_id = ? AND id != ? AND LOWER(TRIM(name)) = LOWER(TRIM(?))',
+    )
+    .get(courseId, teeBoxId, cleanName) as { id: number } | undefined;
+  if (duplicate) {
+    return { error: `A "${cleanName}" tee box already exists on this course`, status: 409 };
+  }
+
+  const courseHoleCount = existingCourse.hole_count === 9 ? 9 : 18;
+  const fallbackPars = parseHoleParsJson(existingCourse.hole_pars, courseHoleCount);
+  const nextHolePars = payload.holePars
+    ? payload.holePars
+    : parseHoleParsJson(existingTee.hole_pars, courseHoleCount, fallbackPars);
+  const nextHoleParsJson = JSON.stringify(nextHolePars);
+
+  const now = new Date().toISOString();
+  const updatedTee = db.transaction(() => {
+    db.prepare(`
+      UPDATE course_tee_boxes
+      SET name = @name, course_rating = @courseRating, slope_rating = @slopeRating, hole_pars = @holePars
+      WHERE id = @id
+    `).run({
+      id: teeBoxId,
+      name: cleanName,
+      courseRating: payload.courseRating,
+      slopeRating: payload.slopeRating,
+      holePars: nextHoleParsJson,
+    });
+
+    if (existingCourse.tee_name.trim().toLowerCase() === existingTee.name.trim().toLowerCase()) {
+      db.prepare(
+        'UPDATE courses SET tee_name = ?, course_rating = ?, slope_rating = ?, hole_pars = ?, updated_at = ? WHERE id = ?',
+      ).run(cleanName, payload.courseRating, payload.slopeRating, nextHoleParsJson, now, courseId);
+    } else {
+      db.prepare('UPDATE courses SET updated_at = ? WHERE id = ?').run(now, courseId);
+    }
+
+    const row = db
+      .prepare('SELECT * FROM course_tee_boxes WHERE id = ?')
+      .get(teeBoxId) as RawTeeBoxRow;
+    return mapTeeBox(row, courseHoleCount, fallbackPars);
+  })();
+
+  const course = getCourseById(courseId);
+  if (!course) return { error: 'Course not found', status: 404 };
+  return { course, teeBox: updatedTee };
+}
+
+export function deleteCourseTeeBox(
+  courseId: number,
+  teeBoxId: number,
+): { course: CourseTemplate } | { error: string; status: number } {
+  const existingCourse = db
+    .prepare('SELECT * FROM courses WHERE id = ?')
+    .get(courseId) as RawCourseRow | undefined;
+  if (!existingCourse) return { error: 'Course not found', status: 404 };
+
+  const teeRows = db
+    .prepare('SELECT * FROM course_tee_boxes WHERE course_id = ?')
+    .all(courseId) as RawTeeBoxRow[];
+  const target = teeRows.find((r) => r.id === teeBoxId);
+  if (!target) return { error: 'Tee box not found', status: 404 };
+  if (teeRows.length <= 1) {
+    return { error: 'A course must keep at least one tee box', status: 400 };
+  }
+
+  const now = new Date().toISOString();
+  db.transaction(() => {
+    db.prepare('DELETE FROM course_tee_boxes WHERE id = ?').run(teeBoxId);
+    const remaining = db
+      .prepare(
+        'SELECT * FROM course_tee_boxes WHERE course_id = ? ORDER BY course_rating DESC, slope_rating DESC, name ASC',
+      )
+      .all(courseId) as RawTeeBoxRow[];
+    const nextPrimary = remaining[0];
+    if (
+      nextPrimary &&
+      existingCourse.tee_name.trim().toLowerCase() === target.name.trim().toLowerCase()
+    ) {
+      db.prepare(
+        'UPDATE courses SET tee_name = ?, course_rating = ?, slope_rating = ?, hole_pars = ?, updated_at = ? WHERE id = ?',
+      ).run(
+        nextPrimary.name,
+        nextPrimary.course_rating,
+        nextPrimary.slope_rating,
+        nextPrimary.hole_pars || existingCourse.hole_pars,
+        now,
+        courseId,
+      );
+    } else {
+      db.prepare('UPDATE courses SET updated_at = ? WHERE id = ?').run(now, courseId);
+    }
+  })();
+
+  const course = getCourseById(courseId);
+  if (!course) return { error: 'Course not found', status: 404 };
+  return { course };
 }
 
 export function upsertCourse(payload: CourseTemplatePayload): CourseTemplate {
@@ -193,56 +575,91 @@ export function upsertCourse(payload: CourseTemplatePayload): CourseTemplate {
   const cleanName = payload.name.trim();
   const cleanTee = payload.teeName.trim() || 'White';
   const parsJson = JSON.stringify(payload.holePars);
+  const nameKey = normalizeCourseNameKey(cleanName);
 
-  const existing = db
-    .prepare(
-      'SELECT * FROM courses WHERE LOWER(TRIM(name)) = LOWER(?) AND LOWER(TRIM(tee_name)) = LOWER(?) AND hole_count = ? LIMIT 1',
-    )
-    .get(cleanName, cleanTee, payload.holeCount) as RawCourseRow | undefined;
+  const teeBoxesToSave: CourseTeeBoxPayload[] =
+    payload.teeBoxes && payload.teeBoxes.length > 0
+      ? payload.teeBoxes
+      : [
+          {
+            name: cleanTee,
+            courseRating: payload.courseRating,
+            slopeRating: payload.slopeRating,
+          },
+        ];
+  const primaryTee = teeBoxesToSave[0];
+
+  const existingCourses = listCourses();
+  const existing = existingCourses.find(
+    (c) => normalizeCourseNameKey(c.name) === nameKey && c.holeCount === payload.holeCount,
+  );
 
   if (existing) {
-    db.prepare(`
-      UPDATE courses SET
-        name = @name,
-        tee_name = @teeName,
-        course_rating = @courseRating,
-        slope_rating = @slopeRating,
-        hole_pars = @holePars,
-        updated_at = @updatedAt
-      WHERE id = @id
-    `).run({
-      id: existing.id,
-      name: cleanName,
-      teeName: cleanTee,
-      courseRating: payload.courseRating,
-      slopeRating: payload.slopeRating,
-      holePars: parsJson,
-      updatedAt: now,
-    });
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE courses SET
+          name = @name,
+          tee_name = @teeName,
+          course_rating = @courseRating,
+          slope_rating = @slopeRating,
+          hole_pars = @holePars,
+          updated_at = @updatedAt
+        WHERE id = @id
+      `).run({
+        id: existing.id,
+        name: cleanName,
+        teeName: primaryTee.name.trim() || cleanTee,
+        courseRating: primaryTee.courseRating,
+        slopeRating: primaryTee.slopeRating,
+        holePars: parsJson,
+        updatedAt: now,
+      });
 
-    const updatedRow = db
-      .prepare('SELECT * FROM courses WHERE id = ?')
-      .get(existing.id) as RawCourseRow;
-    return mapCourse(updatedRow);
+      for (const tb of teeBoxesToSave) {
+        ensureCourseTeeBox(
+          existing.id,
+          tb.name,
+          tb.courseRating,
+          tb.slopeRating,
+          true,
+          tb.holePars ?? payload.holePars,
+        );
+      }
+    })();
+
+    return getCourseById(existing.id)!;
   }
 
-  const info = db.prepare(`
-    INSERT INTO courses (name, tee_name, hole_count, course_rating, slope_rating, hole_pars, updated_at)
-    VALUES (@name, @teeName, @holeCount, @courseRating, @slopeRating, @holePars, @updatedAt)
-  `).run({
-    name: cleanName,
-    teeName: cleanTee,
-    holeCount: payload.holeCount,
-    courseRating: payload.courseRating,
-    slopeRating: payload.slopeRating,
-    holePars: parsJson,
-    updatedAt: now,
-  });
+  const courseId = db.transaction(() => {
+    const info = db
+      .prepare(`
+        INSERT INTO courses (name, tee_name, hole_count, course_rating, slope_rating, hole_pars, updated_at)
+        VALUES (@name, @teeName, @holeCount, @courseRating, @slopeRating, @holePars, @updatedAt)
+      `)
+      .run({
+        name: cleanName,
+        teeName: primaryTee.name.trim() || cleanTee,
+        holeCount: payload.holeCount,
+        courseRating: primaryTee.courseRating,
+        slopeRating: primaryTee.slopeRating,
+        holePars: parsJson,
+        updatedAt: now,
+      });
+    const insertedId = Number(info.lastInsertRowid);
+    for (const tb of teeBoxesToSave) {
+      ensureCourseTeeBox(
+        insertedId,
+        tb.name,
+        tb.courseRating,
+        tb.slopeRating,
+        true,
+        tb.holePars ?? payload.holePars,
+      );
+    }
+    return insertedId;
+  })();
 
-  const row = db
-    .prepare('SELECT * FROM courses WHERE id = ?')
-    .get(Number(info.lastInsertRowid)) as RawCourseRow;
-  return mapCourse(row);
+  return getCourseById(courseId)!;
 }
 
 function resolveCourseForRound(
@@ -253,32 +670,28 @@ function resolveCourseForRound(
   const cleanName = input.courseName.trim();
   const cleanTee = input.teeName.trim() || 'White';
 
-  let matched: RawCourseRow | undefined;
+  let matchedCourse: CourseTemplate | null = null;
 
   if (typeof input.courseId === 'number' && Number.isInteger(input.courseId) && input.courseId > 0) {
-    matched = db.prepare('SELECT * FROM courses WHERE id = ?').get(input.courseId) as RawCourseRow | undefined;
+    matchedCourse = getCourseById(input.courseId);
   }
 
-  if (!matched) {
-    matched = db
-      .prepare(
-        'SELECT * FROM courses WHERE LOWER(TRIM(name)) = LOWER(?) AND LOWER(TRIM(tee_name)) = LOWER(?) AND hole_count = ? LIMIT 1',
-      )
-      .get(cleanName, cleanTee, input.holeCount) as RawCourseRow | undefined;
+  if (!matchedCourse) {
+    const existingCourses = listCourses();
+    matchedCourse = findMatchingCourse(cleanName, input.holeCount, existingCourses, cleanTee);
   }
 
-  if (!matched) {
-    matched = db
-      .prepare(
-        'SELECT * FROM courses WHERE LOWER(TRIM(name)) = LOWER(?) AND hole_count = ? ORDER BY updated_at DESC LIMIT 1',
-      )
-      .get(cleanName, input.holeCount) as RawCourseRow | undefined;
-  }
-
-  if (matched) {
-    db.prepare('UPDATE courses SET updated_at = ? WHERE id = ?').run(now, matched.id);
-    const refreshed = db.prepare('SELECT * FROM courses WHERE id = ?').get(matched.id) as RawCourseRow;
-    return mapCourse(refreshed);
+  if (matchedCourse) {
+    ensureCourseTeeBox(
+      matchedCourse.id,
+      cleanTee,
+      input.courseRating,
+      input.slopeRating,
+      false,
+      holePars.length === matchedCourse.holeCount ? holePars : matchedCourse.holePars,
+    );
+    db.prepare('UPDATE courses SET updated_at = ? WHERE id = ?').run(now, matchedCourse.id);
+    return getCourseById(matchedCourse.id)!;
   }
 
   return upsertCourse({
@@ -324,6 +737,86 @@ export function deleteCourse(
   });
 
   return tx(id, deleteAssociatedRounds);
+}
+
+export function mergeDuplicateCourses(): {
+  mergedGroups: number;
+  removedCourses: number;
+  updatedRounds: number;
+} {
+  const tx = db.transaction(() => {
+    const rows = db.prepare('SELECT * FROM courses ORDER BY id ASC').all() as RawCourseRow[];
+    if (rows.length < 2) {
+      return { mergedGroups: 0, removedCourses: 0, updatedRounds: 0 };
+    }
+
+    const roundCounts = new Map<number, number>();
+    const countRows = db
+      .prepare('SELECT course_id, COUNT(*) as cnt FROM rounds WHERE course_id IS NOT NULL GROUP BY course_id')
+      .all() as Array<{ course_id: number; cnt: number }>;
+    for (const cr of countRows) {
+      roundCounts.set(cr.course_id, cr.cnt);
+    }
+
+    const groups = new Map<string, RawCourseRow[]>();
+    for (const row of rows) {
+      const key = canonicalCourseNameKey(row.name) || normalizeCourseNameKey(row.name);
+      if (!key || key === 'garmin imported course') continue;
+      const list = groups.get(key);
+      if (list) list.push(row);
+      else groups.set(key, [row]);
+    }
+
+    let mergedGroups = 0;
+    let removedCourses = 0;
+    let updatedRounds = 0;
+
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      mergedGroups += 1;
+
+      const sorted = [...group].sort((a, b) => {
+        if (a.hole_count !== b.hole_count) return b.hole_count - a.hole_count;
+        const cntA = roundCounts.get(a.id) ?? 0;
+        const cntB = roundCounts.get(b.id) ?? 0;
+        if (cntA !== cntB) return cntB - cntA;
+        return a.id - b.id;
+      });
+
+      const primary = sorted[0];
+      const duplicates = sorted.slice(1);
+
+      for (const dup of duplicates) {
+        const dupTees = db
+          .prepare('SELECT * FROM course_tee_boxes WHERE course_id = ?')
+          .all(dup.id) as RawTeeBoxRow[];
+        for (const dt of dupTees) {
+          const dupPars =
+            dup.hole_count === primary.hole_count
+              ? parseHoleParsJson(dt.hole_pars, primary.hole_count)
+              : undefined;
+          ensureCourseTeeBox(primary.id, dt.name, dt.course_rating, dt.slope_rating, false, dupPars);
+        }
+
+        const res1 = db
+          .prepare('UPDATE rounds SET course_id = ?, course_name = ? WHERE course_id = ?')
+          .run(primary.id, primary.name, dup.id);
+        const res2 = db
+          .prepare(
+            'UPDATE rounds SET course_id = ?, course_name = ? WHERE course_id IS NULL AND LOWER(TRIM(course_name)) = LOWER(TRIM(?))',
+          )
+          .run(primary.id, primary.name, dup.name);
+        updatedRounds += res1.changes + res2.changes;
+
+        const delRes = db.prepare('DELETE FROM courses WHERE id = ?').run(dup.id);
+        removedCourses += delRes.changes;
+      }
+    }
+
+    return { mergedGroups, removedCourses, updatedRounds };
+  });
+
+  return tx();
 }
 
 export function listRounds(): GolfRound[] {
@@ -531,6 +1024,22 @@ export function clearAllRounds(): void {
     db.prepare('DELETE FROM holes').run();
     db.prepare('DELETE FROM rounds').run();
     db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initial_seed_done', '1')`).run();
+  })();
+}
+
+export function clearAllCoursesAndRounds(): {
+  deletedCoursesCount: number;
+  deletedRoundsCount: number;
+} {
+  return db.transaction(() => {
+    db.prepare('DELETE FROM holes').run();
+    const roundsInfo = db.prepare('DELETE FROM rounds').run();
+    const coursesInfo = db.prepare('DELETE FROM courses').run();
+    db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('initial_seed_done', '1')`).run();
+    return {
+      deletedCoursesCount: coursesInfo.changes,
+      deletedRoundsCount: roundsInfo.changes,
+    };
   })();
 }
 
