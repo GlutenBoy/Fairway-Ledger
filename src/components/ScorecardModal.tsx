@@ -37,7 +37,6 @@ interface ScorecardModalProps {
     courseId: number,
     payload: CourseTeeBoxPayload,
   ) => Promise<{ course: CourseTemplate; teeBox: CourseTeeBox }>;
-  onOpenGarminImport?: () => void;
 }
 
 const PRESET_PARS: Record<string, Array<3 | 4 | 5>> = {
@@ -74,7 +73,6 @@ export function ScorecardModal({
   onClose,
   onSave,
   onAddTeeBox,
-  onOpenGarminImport,
 }: ScorecardModalProps) {
   const today = new Date().toISOString().slice(0, 10);
 
@@ -626,18 +624,6 @@ export function ScorecardModal({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {!initialRound && onOpenGarminImport && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenGarminImport();
-                }}
-                className="min-h-[38px] px-3 text-xs font-medium text-[#E6ECE9] bg-[#123528] hover:bg-[#163F2F] border border-[#1F4A38] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Import from Garmin
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}

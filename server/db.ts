@@ -1259,6 +1259,28 @@ export function deleteRound(id: number): boolean {
   return info.changes > 0;
 }
 
+export function deleteRoundsByIds(ids: number[], userId?: number): number {
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id) => Number.isInteger(id) && id > 0)),
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  return db.transaction(() => {
+    let deletedCount = 0;
+    const hasUserScope =
+      typeof userId === 'number' && Number.isInteger(userId) && userId > 0;
+    const stmt = hasUserScope
+      ? db.prepare('DELETE FROM rounds WHERE id = ? AND user_id = ?')
+      : db.prepare('DELETE FROM rounds WHERE id = ?');
+
+    for (const id of uniqueIds) {
+      const info = hasUserScope ? stmt.run(id, userId) : stmt.run(id);
+      deletedCount += info.changes;
+    }
+    return deletedCount;
+  })();
+}
+
 export function clearAllRounds(userId?: number): void {
   db.transaction(() => {
     if (typeof userId === 'number' && Number.isInteger(userId) && userId > 0) {

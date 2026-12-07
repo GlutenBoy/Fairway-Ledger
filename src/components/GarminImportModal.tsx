@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Layers, Upload, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Upload, X } from 'lucide-react';
 import { fetchGarminUrlApi, importRoundsBatchApi } from '../api/golfApi.ts';
 import type { CourseTemplate, GolfRound, GolfRoundPayload } from '../types/golf.ts';
 import {
@@ -13,8 +13,11 @@ import {
 } from '../utils/garminParser.ts';
 import { formatToPar } from '../utils/golfStats.ts';
 
+export type GarminImportMode = 'single' | 'batch';
+
 interface GarminImportModalProps {
   isOpen: boolean;
+  mode?: GarminImportMode;
   existingRounds: GolfRound[];
   courses: CourseTemplate[];
   activeUserId?: number;
@@ -27,6 +30,7 @@ type ImportTab = 'batch' | 'url' | 'file';
 
 export function GarminImportModal({
   isOpen,
+  mode = 'batch',
   existingRounds,
   courses,
   activeUserId,
@@ -34,7 +38,7 @@ export function GarminImportModal({
   onClose,
   onImported,
 }: GarminImportModalProps) {
-  const [tab, setTab] = useState<ImportTab>('batch');
+  const [tab, setTab] = useState<ImportTab>(mode === 'single' ? 'url' : 'batch');
   const [garminUrl, setGarminUrl] = useState('');
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -54,7 +58,7 @@ export function GarminImportModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setTab('batch');
+    setTab(mode === 'single' ? 'url' : 'batch');
     setGarminUrl('');
     setAuthNotice(null);
     setUrlError(null);
@@ -69,7 +73,7 @@ export function GarminImportModal({
     setCustomCourseNames({});
     setImportProgress(null);
     setImportError(null);
-  }, [isOpen]);
+  }, [isOpen, mode]);
 
   const detectedScorecardId = useMemo(
     () => extractGarminScorecardId(garminUrl),
@@ -302,10 +306,13 @@ export function GarminImportModal({
         <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-[#1F4A38] bg-[#0D281E] shrink-0">
           <div>
             <h2 id="garmin-import-title" className="text-lg font-semibold text-[#F5C451]">
-              Import from Garmin Connect{activeUserName ? ` · ${activeUserName}` : ''}
+              {mode === 'single' ? 'Import a Round' : 'Garmin Batch Import'}
+              {activeUserName ? ` · ${activeUserName}` : ''}
             </h2>
             <p className="text-xs text-[#B4C4BC] mt-0.5">
-              Batch export all your Garmin golf rounds to JSON or import a single scorecard—no Garmin password required.
+              {mode === 'single'
+                ? 'Import a single scorecard from a Garmin Connect URL or upload a .json / .csv export file.'
+                : 'Export your complete Garmin Connect golf history to JSON and import all rounds at once—no Garmin password required.'}
             </p>
           </div>
           <button
@@ -319,42 +326,32 @@ export function GarminImportModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-[#081C15]">
-          <div className="inline-flex flex-wrap p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg gap-1">
-            <button
-              type="button"
-              onClick={() => setTab('batch')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-                tab === 'batch'
-                  ? 'bg-[#F5C451] text-[#081C15] font-semibold'
-                  : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              Batch All Rounds
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('url')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                tab === 'url'
-                  ? 'bg-[#F5C451] text-[#081C15] font-semibold'
-                  : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
-              }`}
-            >
-              Single Scorecard URL
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('file')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                tab === 'file'
-                  ? 'bg-[#F5C451] text-[#081C15] font-semibold'
-                  : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
-              }`}
-            >
-              Upload Export File (.json / .csv)
-            </button>
-          </div>
+          {mode === 'single' && (
+            <div className="inline-flex flex-wrap p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg gap-1">
+              <button
+                type="button"
+                onClick={() => setTab('url')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  tab === 'url'
+                    ? 'bg-[#F5C451] text-[#081C15] font-semibold'
+                    : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+                }`}
+              >
+                Single Scorecard URL
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('file')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  tab === 'file'
+                    ? 'bg-[#F5C451] text-[#081C15] font-semibold'
+                    : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
+                }`}
+              >
+                Upload Export File (.json / .csv)
+              </button>
+            </div>
+          )}
 
           {tab === 'batch' ? (
             <div className="space-y-4">

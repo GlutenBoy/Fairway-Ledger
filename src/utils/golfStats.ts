@@ -30,6 +30,9 @@ export interface TrendPoint {
   equiv18Score: number;
   rolling5Score: number;
   differential: number;
+  handicapIndex: number | null;
+  lowHandicapIndex: number | null;
+  handicapDelta: number | null;
   firPct: number | null;
   girPct: number | null;
   puttsPer18: number | null;
@@ -185,29 +188,75 @@ export function computeHandicapIndex(rounds: GolfRound[]): {
     return { current: null, low: null, delta: null };
   }
 
-  const sortedDesc = [...rounds].sort((a, b) => {
-    const cmp = b.playedAt.localeCompare(a.playedAt);
-    return cmp !== 0 ? cmp : b.id - a.id;
+  const chronological = [...rounds].sort((a, b) => {
+    const cmp = a.playedAt.localeCompare(b.playedAt);
+    return cmp !== 0 ? cmp : a.id - b.id;
   });
 
-  const recent20 = sortedDesc.slice(0, 20).map(computeRoundDifferential).sort((a, b) => a - b);
-  const current = calcWhsIndexFromSortedAsc(recent20);
+  const history = computeHandicapHistoryByRoundId(chronological);
+  const latest = history.get(chronological[chronological.length - 1].id);
+  return {
+    current: latest?.handicapIndex ?? null,
+    low: latest?.lowHandicapIndex ?? null,
+    delta: latest?.handicapDelta ?? null,
+  };
+}
 
-  let low = current;
-  let delta: number | null = null;
+export interface RoundHandicapSnapshot {
+  handicapIndex: number | null;
+  lowHandicapIndex: number | null;
+  handicapDelta: number | null;
+}
 
-  if (sortedDesc.length >= 4) {
-    const prevPool = sortedDesc.slice(1, 21).map(computeRoundDifferential).sort((a, b) => a - b);
-    const prev = calcWhsIndexFromSortedAsc(prevPool);
-    if (current !== null && prev !== null) {
-      delta = Number((current - prev).toFixed(1));
-      if (low !== null) {
-        low = Math.min(low, prev);
-      }
+export function computeHandicapHistoryByRoundId(
+  allRounds: GolfRound[],
+): Map<number, RoundHandicapSnapshot> {
+  const map = new Map<number, RoundHandicapSnapshot>();
+  if (allRounds.length === 0) return map;
+
+  const chronological = [...allRounds].sort((a, b) => {
+    const cmp = a.playedAt.localeCompare(b.playedAt);
+    return cmp !== 0 ? cmp : a.id - b.id;
+  });
+
+  const diffs = chronological.map(computeRoundDifferential);
+  let runningLow: number | null = null;
+  let prevIndex: number | null = null;
+
+  for (let i = 0; i < chronological.length; i++) {
+    const round = chronological[i];
+    if (i < 2) {
+      map.set(round.id, {
+        handicapIndex: null,
+        lowHandicapIndex: null,
+        handicapDelta: null,
+      });
+      continue;
     }
+
+    const windowStart = Math.max(0, i - 19);
+    const windowDiffs = diffs.slice(windowStart, i + 1).sort((a, b) => a - b);
+    const current = calcWhsIndexFromSortedAsc(windowDiffs);
+
+    if (current !== null) {
+      runningLow = runningLow === null ? current : Math.min(runningLow, current);
+    }
+
+    const delta =
+      current !== null && prevIndex !== null
+        ? Number((current - prevIndex).toFixed(1))
+        : null;
+
+    map.set(round.id, {
+      handicapIndex: current,
+      lowHandicapIndex: runningLow,
+      handicapDelta: delta,
+    });
+
+    prevIndex = current;
   }
 
-  return { current, low, delta };
+  return map;
 }
 
 export interface RoundNetScoreInfo {
@@ -292,7 +341,10 @@ export function computeAutoGir(par: 3 | 4 | 5, strokes: number, putts: number): 
   return strokes - putts <= par - 2;
 }
 
-export function computePerformanceAnalytics(rounds: GolfRound[]): PerformanceAnalytics {
+export function computePerformanceAnalytics(
+  rounds: GolfRound[],
+  allRounds?: GolfRound[],
+): PerformanceAnalytics {
   if (rounds.length === 0) {
     return {
       roundCount: 0,
@@ -355,8 +407,6 @@ export function computePerformanceAnalytics(rounds: GolfRound[]): PerformanceAna
 
   const isNineHoleOnly = chronological.every((r) => r.holeCount === 9);
   const scaleFactor = (r: GolfRound) => (!isNineHoleOnly && r.holeCount === 9 ? 2 : 1);
-
-  const handicap = computeHandicapIndex(chronological);
 
   const equivScores = chronological.map((r) => r.totalScore * scaleFactor(r));
   const scoringAverage = Number(
@@ -530,6 +580,11 @@ export function computePerformanceAnalytics(rounds: GolfRound[]): PerformanceAna
     };
   });
 
+  const handicapHistoryMap = computeHandicapHistoryByRoundId(allRounds ?? rounds);
+  let selectedRunningLow: number | null = null;
+  let latestSelectedHcp: number | null = null;
+  let latestSelectedDelta: number | null = null;
+
   const trendSeries: TrendPoint[] = chronological.map((r, idx) => {
     const factor = scaleFactor(r);
     const equivScore = r.totalScore * factor;
@@ -537,6 +592,16 @@ export function computePerformanceAnalytics(rounds: GolfRound[]): PerformanceAna
     const slice = chronological.slice(windowStart, idx + 1);
     const rolling5 =
       slice.reduce((sum, item) => sum + item.totalScore * scaleFactor(item), 0) / slice.length;
+    const hcpSnapshot = handicapHistoryMap.get(r.id);
+    const roundHcp = hcpSnapshot?.handicapIndex ?? null;
+    const roundHcpDelta = hcpSnapshot?.handicapDelta ?? null;
+
+    if (roundHcp !== null) {
+      selectedRunningLow =
+        selectedRunningLow === null ? roundHcp : Math.min(selectedRunningLow, roundHcp);
+      latestSelectedHcp = roundHcp;
+      latestSelectedDelta = roundHcpDelta;
+    }
 
     return {
       id: r.id,
@@ -550,6 +615,9 @@ export function computePerformanceAnalytics(rounds: GolfRound[]): PerformanceAna
       equiv18Score: equivScore,
       rolling5Score: Number(rolling5.toFixed(1)),
       differential: computeRoundDifferential(r),
+      handicapIndex: roundHcp,
+      lowHandicapIndex: selectedRunningLow,
+      handicapDelta: roundHcpDelta,
       firPct:
         r.fairwaysHit !== null && r.fairwaysPossible
           ? Math.round((r.fairwaysHit / r.fairwaysPossible) * 100)
@@ -567,9 +635,9 @@ export function computePerformanceAnalytics(rounds: GolfRound[]): PerformanceAna
     detailedRoundCount,
     totalHolesPlayed,
     isNineHoleOnly,
-    handicapIndex: handicap.current,
-    lowHandicapIndex: handicap.low,
-    handicapDelta: handicap.delta,
+    handicapIndex: latestSelectedHcp,
+    lowHandicapIndex: selectedRunningLow,
+    handicapDelta: latestSelectedDelta,
     scoringAverage,
     scoringDeltaRecent,
     avgToPar,

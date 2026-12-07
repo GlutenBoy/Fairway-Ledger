@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { formatToPar, type TrendPoint } from '../utils/golfStats.ts';
+import { StatInfoTooltip } from './StatInfoTooltip.tsx';
 
-export type ChartMetric = 'score' | 'differential' | 'accuracy' | 'shortgame';
+export type ChartMetric = 'score' | 'handicap' | 'differential' | 'accuracy' | 'shortgame';
 
 interface TrendChartProps {
   series: TrendPoint[];
@@ -9,11 +10,42 @@ interface TrendChartProps {
   onSelectRound?: (roundId: number) => void;
 }
 
-const METRIC_OPTIONS: Array<{ id: ChartMetric; label: string }> = [
-  { id: 'score', label: 'Score Trend' },
-  { id: 'differential', label: 'Differential' },
-  { id: 'accuracy', label: 'GIR & FIR %' },
-  { id: 'shortgame', label: 'Putts & Penalties' },
+const METRIC_OPTIONS: Array<{ id: ChartMetric; label: string; helpTitle: string; helpText: string }> = [
+  {
+    id: 'score',
+    label: 'Score Trend',
+    helpTitle: 'Score Trend',
+    helpText:
+      'Plots each round’s gross score (scaled to 18 holes when mixing 9H and 18H) alongside a dashed 5-round rolling average.',
+  },
+  {
+    id: 'handicap',
+    label: 'Handicap Index',
+    helpTitle: 'WHS Handicap Index Over Time',
+    helpText:
+      'Shows your true WHS Handicap Index after each round (computed from your full chronological history) alongside the dashed running lowest index for the selected rounds.',
+  },
+  {
+    id: 'differential',
+    label: 'Differential',
+    helpTitle: 'WHS Score Differential',
+    helpText:
+      'Course-adjusted performance for each round: (113 ÷ Slope) × (Score − Course Rating), scaled to 18 holes for 9-hole rounds. Lower is better.',
+  },
+  {
+    id: 'accuracy',
+    label: 'GIR & FIR %',
+    helpTitle: 'GIR & FIR Percentage',
+    helpText:
+      'Tracks your Greens in Regulation (GIR %) and Fairways in Regulation (FIR %) round by round.',
+  },
+  {
+    id: 'shortgame',
+    label: 'Putts & Penalties',
+    helpTitle: 'Putts & Penalties',
+    helpText:
+      'Tracks total putts and penalty strokes per round (scaled to 18-hole equivalents when mixing 9H and 18H rounds).',
+  },
 ];
 
 export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChartProps) {
@@ -39,6 +71,11 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
       valuesSecondary = series.map((p) => p.rolling5Score);
       primaryLabel = isNineHoleOnly ? '9H Score' : '18H Equiv Score';
       secondaryLabel = '5-Round Rolling Avg';
+    } else if (metric === 'handicap') {
+      valuesPrimary = series.map((p) => p.handicapIndex);
+      valuesSecondary = series.map((p) => p.lowHandicapIndex);
+      primaryLabel = 'WHS Handicap Index';
+      secondaryLabel = 'Personal-Best Low Index';
     } else if (metric === 'differential') {
       valuesPrimary = series.map((p) => p.differential);
       primaryLabel = 'WHS Differential';
@@ -68,6 +105,10 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
     } else if (metric === 'shortgame') {
       minVal = 0;
       maxVal = Math.max(36, Math.ceil((maxVal + 3) / 5) * 5);
+    } else if (metric === 'handicap') {
+      const span = Math.max(2, maxVal - minVal);
+      minVal = Math.floor((minVal - span * 0.2) * 2) / 2;
+      maxVal = Math.ceil((maxVal + span * 0.2) * 2) / 2;
     } else {
       const span = Math.max(4, maxVal - minVal);
       minVal = Math.floor(minVal - span * 0.18);
@@ -101,7 +142,10 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
       const val = minVal + (1 - t) * yRange;
       return {
         y: pad.top + t * plotH,
-        label: metric === 'accuracy' ? `${Math.round(val)}%` : val.toFixed(metric === 'differential' ? 1 : 0),
+        label:
+          metric === 'accuracy'
+            ? `${Math.round(val)}%`
+            : val.toFixed(metric === 'differential' || metric === 'handicap' ? 1 : 0),
       };
     });
 
@@ -119,13 +163,31 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
   const activePoint = activeIndex !== null ? series[activeIndex] : null;
 
   const secondaryStroke =
-    metric === 'shortgame' ? '#FB923C' : metric === 'accuracy' ? '#38BDF8' : '#B4C4BC';
+    metric === 'handicap'
+      ? '#4ADE80'
+      : metric === 'shortgame'
+        ? '#FB923C'
+        : metric === 'accuracy'
+          ? '#38BDF8'
+          : '#B4C4BC';
+
+  const isSecondaryDashed = metric === 'score' || metric === 'handicap';
+  const isDenseSeries = series.length > 35;
+
+  const activeMetricOption =
+    METRIC_OPTIONS.find((opt) => opt.id === metric) ?? METRIC_OPTIONS[0];
 
   return (
     <section className="bg-[#0D281E] border border-[#1F4A38] rounded-xl p-5 flex flex-col justify-between">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-4">
         <div>
-          <h2 className="text-base font-semibold text-[#F5C451]">Performance Progression</h2>
+          <div className="inline-flex items-center gap-1.5">
+            <h2 className="text-base font-semibold text-[#F5C451]">Performance Progression</h2>
+            <StatInfoTooltip
+              title={activeMetricOption.helpTitle}
+              description={activeMetricOption.helpText}
+            />
+          </div>
           <p className="text-xs text-[#B4C4BC] mt-0.5">
             {series.length > 0
               ? `${series.length} round${series.length === 1 ? '' : 's'} chronological · Hover or click any round to inspect`
@@ -133,13 +195,13 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg self-start sm:self-auto">
+        <div className="inline-flex flex-wrap items-center gap-0.5 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg self-start xl:self-auto">
           {METRIC_OPTIONS.map((opt) => (
             <button
               key={opt.id}
               type="button"
               onClick={() => setMetric(opt.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 metric === opt.id
                   ? 'bg-[#163F2F] text-[#F5C451] font-semibold'
                   : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
@@ -153,26 +215,39 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
 
       {!chartData || series.length === 0 ? (
         <div className="h-[260px] flex flex-col items-center justify-center border border-dashed border-[#1F4A38] rounded-lg bg-[#081C15]/60 text-center px-6">
-          <p className="text-sm font-medium text-[#E6ECE9]">No trend data available</p>
+          <p className="text-sm font-medium text-[#E6ECE9]">
+            {series.length > 0 && metric === 'handicap'
+              ? 'Not enough rounds for Handicap Index'
+              : 'No trend data available'}
+          </p>
           <p className="text-xs text-[#B4C4BC] mt-1 max-w-sm">
             {series.length === 0
               ? 'Log a round or adjust your active filters to visualize your scoring progression.'
-              : 'This metric requires detailed hole stats or putts/fairway tracking.'}
+              : metric === 'handicap'
+                ? 'At least 3 posted rounds are required to calculate and plot your WHS Handicap Index progression.'
+                : 'This metric requires detailed hole stats or putts/fairway tracking.'}
           </p>
         </div>
       ) : (
         <div className="relative">
           <div className="flex flex-wrap items-center gap-5 text-xs text-[#B4C4BC] mb-2">
             <span className="inline-flex items-center gap-2 font-medium text-[#E6ECE9]">
-              <span className="w-3 h-0.5 bg-[#F5C451] inline-block" />
+              <span className="w-3.5 h-0.5 bg-[#F5C451] inline-block" />
               {chartData.primaryLabel}
             </span>
             {chartData.secondary.coords.length > 0 && (
               <span className="inline-flex items-center gap-2">
-                <span
-                  className="w-3 h-0.5 inline-block"
-                  style={{ backgroundColor: secondaryStroke }}
-                />
+                {isSecondaryDashed ? (
+                  <span
+                    className="w-3.5 h-0 border-t-2 border-dashed inline-block"
+                    style={{ borderColor: secondaryStroke }}
+                  />
+                ) : (
+                  <span
+                    className="w-3.5 h-0.5 inline-block"
+                    style={{ backgroundColor: secondaryStroke }}
+                  />
+                )}
                 {chartData.secondaryLabel}
               </span>
             )}
@@ -221,7 +296,7 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
                 fill="none"
                 stroke={secondaryStroke}
                 strokeWidth="2"
-                strokeDasharray={metric === 'score' ? '5 4' : undefined}
+                strokeDasharray={isSecondaryDashed ? '5 4' : undefined}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -250,27 +325,32 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
               />
             )}
 
-            {chartData.secondary.coords.map((pt) => (
-              <circle
-                key={`sec-${pt.idx}`}
-                cx={pt.x}
-                cy={pt.y}
-                r={activeIndex === pt.idx ? 4.5 : 3}
-                fill="#0D281E"
-                stroke={secondaryStroke}
-                strokeWidth="2"
-              />
-            ))}
+            {chartData.secondary.coords.map((pt) => {
+              if (metric === 'handicap' && activeIndex !== pt.idx) {
+                return null;
+              }
+              return (
+                <circle
+                  key={`sec-${pt.idx}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={activeIndex === pt.idx ? 4.5 : isDenseSeries ? 2 : 3}
+                  fill="#0D281E"
+                  stroke={secondaryStroke}
+                  strokeWidth={isDenseSeries && activeIndex !== pt.idx ? 1.5 : 2}
+                />
+              );
+            })}
 
             {chartData.primary.coords.map((pt) => (
               <circle
                 key={`pri-${pt.idx}`}
                 cx={pt.x}
                 cy={pt.y}
-                r={activeIndex === pt.idx ? 5.5 : 3.75}
+                r={activeIndex === pt.idx ? 5.5 : isDenseSeries ? 2.25 : 3.75}
                 fill={activeIndex === pt.idx ? '#F5C451' : '#0D281E'}
                 stroke="#F5C451"
-                strokeWidth="2.25"
+                strokeWidth={isDenseSeries && activeIndex !== pt.idx ? 1.5 : 2.25}
               />
             ))}
 
@@ -318,15 +398,53 @@ export function TrendChart({ series, isNineHoleOnly, onSelectRound }: TrendChart
                 <span className="text-[#B4C4BC]">{activePoint.holeCount} Holes</span>
               </div>
               <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums text-[#E6ECE9]">
-                <span>
-                  Score: <strong>{activePoint.rawScore}</strong> ({formatToPar(activePoint.toPar)})
-                </span>
-                <span>Diff: {activePoint.differential}</span>
-                {activePoint.girPct !== null && <span>GIR: {activePoint.girPct}%</span>}
-                {activePoint.rawPutts !== null && <span>Putts: {activePoint.rawPutts}</span>}
-                <span className={activePoint.rawPenalties > 0 ? 'text-[#FB923C]' : 'text-[#4ADE80]'}>
-                  Penalties: {activePoint.rawPenalties}
-                </span>
+                {metric === 'handicap' ? (
+                  <>
+                    <span>
+                      HCP:{' '}
+                      <strong className="text-[#F5C451]">
+                        {activePoint.handicapIndex !== null
+                          ? activePoint.handicapIndex.toFixed(1)
+                          : 'Needs 3+ rounds'}
+                      </strong>
+                      {activePoint.handicapDelta !== null && (
+                        <span
+                          className={`ml-1.5 ${
+                            activePoint.handicapDelta < 0
+                              ? 'text-[#4ADE80]'
+                              : activePoint.handicapDelta > 0
+                                ? 'text-[#FB923C]'
+                                : 'text-[#B4C4BC]'
+                          }`}
+                        >
+                          ({activePoint.handicapDelta > 0 ? '+' : ''}
+                          {activePoint.handicapDelta.toFixed(1)})
+                        </span>
+                      )}
+                    </span>
+                    {activePoint.lowHandicapIndex !== null && (
+                      <span className="text-[#4ADE80]">
+                        Low: {activePoint.lowHandicapIndex.toFixed(1)}
+                      </span>
+                    )}
+                    <span>
+                      Score: <strong>{activePoint.rawScore}</strong> ({formatToPar(activePoint.toPar)})
+                    </span>
+                    <span>Diff: {activePoint.differential.toFixed(1)}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      Score: <strong>{activePoint.rawScore}</strong> ({formatToPar(activePoint.toPar)})
+                    </span>
+                    <span>Diff: {activePoint.differential.toFixed(1)}</span>
+                    {activePoint.girPct !== null && <span>GIR: {activePoint.girPct}%</span>}
+                    {activePoint.rawPutts !== null && <span>Putts: {activePoint.rawPutts}</span>}
+                    <span className={activePoint.rawPenalties > 0 ? 'text-[#FB923C]' : 'text-[#4ADE80]'}>
+                      Penalties: {activePoint.rawPenalties}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           )}

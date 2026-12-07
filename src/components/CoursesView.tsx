@@ -108,7 +108,6 @@ interface CoursesViewProps {
   onDeleteAllCourses: () => Promise<void>;
   onMergeDuplicateCourses: () => Promise<void>;
   onReloadSampleSeason: () => Promise<void>;
-  onImportGarmin: () => void;
 }
 
 const DEFAULT_18_PARS: Array<3 | 4 | 5> = [
@@ -133,7 +132,6 @@ export function CoursesView({
   onDeleteAllCourses,
   onMergeDuplicateCourses,
   onReloadSampleSeason,
-  onImportGarmin,
 }: CoursesViewProps) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [name, setName] = useState('');
@@ -1130,14 +1128,6 @@ export function CoursesView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onImportGarmin}
-            className="min-h-[40px] px-3.5 inline-flex items-center gap-2 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg cursor-pointer"
-          >
-            Import Garmin
-          </button>
-
           <button
             type="button"
             disabled={rounds.length === 0}

@@ -5,6 +5,7 @@ import {
   type PerformanceAnalytics,
   type StrokesGainedBenchmark,
 } from '../utils/golfStats.ts';
+import { StatInfoTooltip } from './StatInfoTooltip.tsx';
 
 interface AnalyticsViewProps {
   analytics: PerformanceAnalytics;
@@ -146,8 +147,15 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 py-3.5 border-y border-[#1F4A38]">
           <div>
-            <span className="block text-xs text-[#B4C4BC]">SG: Total</span>
-            <span className={`text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgTotal)}`}>
+            <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+              SG: Total
+              <StatInfoTooltip
+                size="xs"
+                title="Strokes Gained: Total"
+                description="Estimated total strokes gained (+) or lost (−) per round versus the selected benchmark's expected score on the courses you played."
+              />
+            </span>
+            <span className={`block text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgTotal)}`}>
               {formatSg(sgSummary.sgTotal)}
             </span>
             {sgSummary.deltas.sgTotal !== null && (
@@ -157,8 +165,15 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
             )}
           </div>
           <div>
-            <span className="block text-xs text-[#B4C4BC]">SG: Tee &amp; Approach</span>
-            <span className={`text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgBallStriking)}`}>
+            <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+              SG: Tee &amp; Approach
+              <StatInfoTooltip
+                size="xs"
+                title="SG: Tee & Approach"
+                description="Estimated strokes gained or lost getting onto the green in regulation through tee shots and approach play."
+              />
+            </span>
+            <span className={`block text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgBallStriking)}`}>
               {formatSg(sgSummary.sgBallStriking)}
             </span>
             {sgSummary.deltas.sgBallStriking !== null && (
@@ -168,8 +183,15 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
             )}
           </div>
           <div>
-            <span className="block text-xs text-[#B4C4BC]">SG: Around Green</span>
-            <span className={`text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgAroundGreen)}`}>
+            <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+              SG: Around Green
+              <StatInfoTooltip
+                size="xs"
+                title="SG: Around the Green"
+                description="Estimated strokes gained or lost on chips, pitches, and bunker shots when you miss a green in regulation."
+              />
+            </span>
+            <span className={`block text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgAroundGreen)}`}>
               {formatSg(sgSummary.sgAroundGreen)}
             </span>
             {sgSummary.deltas.sgAroundGreen !== null && (
@@ -179,8 +201,15 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
             )}
           </div>
           <div>
-            <span className="block text-xs text-[#B4C4BC]">SG: Putting</span>
-            <span className={`text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgPutting)}`}>
+            <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+              SG: Putting
+              <StatInfoTooltip
+                size="xs"
+                title="SG: Putting"
+                description="Estimated strokes gained or lost on the greens based on putts taken on GIR and missed-GIR holes compared to the benchmark."
+              />
+            </span>
+            <span className={`block text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgPutting)}`}>
               {formatSg(sgSummary.sgPutting)}
             </span>
             {sgSummary.deltas.sgPutting !== null && (
@@ -190,8 +219,15 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
             )}
           </div>
           <div>
-            <span className="block text-xs text-[#B4C4BC]">SG: Penalties</span>
-            <span className={`text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgPenalties)}`}>
+            <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+              SG: Penalties
+              <StatInfoTooltip
+                size="xs"
+                title="SG: Penalties"
+                description="Strokes saved or lost from avoiding penalty shots relative to the selected benchmark's average penalties per round."
+              />
+            </span>
+            <span className={`block text-xl font-mono font-semibold tabular-nums ${sgColorClass(sgSummary.sgPenalties)}`}>
               {formatSg(sgSummary.sgPenalties)}
             </span>
             {sgSummary.deltas.sgPenalties !== null && (
@@ -262,7 +298,16 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
                       <th className="py-2 px-3">Date</th>
                       <th className="py-2 px-3">Course</th>
                       <th className="py-2 px-2.5 text-right">Total</th>
-                      <th className="py-2 px-2.5 text-right">T2G</th>
+                      <th className="py-2 px-2.5 text-right">
+                        <span className="inline-flex items-center justify-end gap-1">
+                          T2G
+                          <StatInfoTooltip
+                            size="xs"
+                            title="SG: Tee-to-Green"
+                            description="Combined strokes gained across Tee & Approach, Around-the-Green, and Penalties (SG: Total minus SG: Putting)."
+                          />
+                        </span>
+                      </th>
                       <th className="py-2 px-2.5 text-right">Putt</th>
                       <th className="py-2 px-3 text-right">Pen</th>
                     </tr>
@@ -314,20 +359,41 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
 
           <div className="grid grid-cols-3 gap-4 py-3 border-y border-[#1F4A38]">
             <div>
-              <span className="block text-xs text-[#B4C4BC]">Penalties / Rd</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                Penalties / Rd
+                <StatInfoTooltip
+                  size="xs"
+                  title="Penalties per Round"
+                  description="Average penalty strokes per round across your selected rounds (scaled to 18 holes when mixing 9H and 18H)."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
                 {analytics.penaltiesPerRound ?? '—'}
               </span>
             </div>
             <div>
-              <span className="block text-xs text-[#B4C4BC]">Penalty-Free Holes</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#4ADE80]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                Penalty-Free Holes
+                <StatInfoTooltip
+                  size="xs"
+                  title="Penalty-Free Holes"
+                  description="Percentage of hole-by-hole records completed with zero penalty strokes."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#4ADE80]">
                 {analytics.penaltyFreeHolesPct !== null ? `${analytics.penaltyFreeHolesPct}%` : '—'}
               </span>
             </div>
             <div>
-              <span className="block text-xs text-[#B4C4BC]">Avg Penalty Hole</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#FB923C]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                Avg Penalty Hole
+                <StatInfoTooltip
+                  size="xs"
+                  title="Average Penalty Hole"
+                  description="Average score relative to par on holes where you incurred at least one penalty stroke."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#FB923C]">
                 {analytics.avgToParPenaltyHole !== null
                   ? `+${analytics.avgToParPenaltyHole.toFixed(1)}`
                   : '—'}
@@ -389,26 +455,54 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-3 border-y border-[#1F4A38]">
             <div>
-              <span className="block text-xs text-[#B4C4BC]">Putts / GIR</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                Putts / GIR
+                <StatInfoTooltip
+                  size="xs"
+                  title="Putts per GIR"
+                  description="Average number of putts taken on holes where you reached the green in regulation."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
                 {analytics.puttsPerGir ?? '—'}
               </span>
             </div>
             <div>
-              <span className="block text-xs text-[#B4C4BC]">1-Putt Rate</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#4ADE80]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                1-Putt Rate
+                <StatInfoTooltip
+                  size="xs"
+                  title="1-Putt Rate"
+                  description="Percentage of detailed holes finished with 1 putt or fewer (including chip-ins)."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#4ADE80]">
                 {analytics.onePuttPct !== null ? `${analytics.onePuttPct}%` : '—'}
               </span>
             </div>
             <div>
-              <span className="block text-xs text-[#B4C4BC]">3-Putt Rate</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#FB923C]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                3-Putt Rate
+                <StatInfoTooltip
+                  size="xs"
+                  title="3-Putt Rate"
+                  description="Percentage of detailed holes requiring 3 or more putts."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#FB923C]">
                 {analytics.threePuttPct !== null ? `${analytics.threePuttPct}%` : '—'}
               </span>
             </div>
             <div>
-              <span className="block text-xs text-[#B4C4BC]">Scrambling</span>
-              <span className="text-xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
+              <span className="inline-flex items-center gap-1 text-xs text-[#B4C4BC]">
+                Scrambling
+                <StatInfoTooltip
+                  size="xs"
+                  title="Scrambling %"
+                  description="Percentage of holes where you still made par or better after missing the green in regulation."
+                />
+              </span>
+              <span className="block text-xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
                 {analytics.scramblingPct !== null ? `${analytics.scramblingPct}%` : '—'}
               </span>
             </div>
@@ -416,7 +510,14 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
 
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-[#E6ECE9]">Fairway Dispersion (Par 4 & Par 5)</span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#E6ECE9]">
+                Fairway Dispersion (Par 4 & Par 5)
+                <StatInfoTooltip
+                  size="xs"
+                  title="Fairway Dispersion"
+                  description="Share of Par 4 and Par 5 tee shots landing in the fairway versus missed left or missed right."
+                />
+              </span>
               <span className="font-mono tabular-nums text-[#B4C4BC]">
                 {analytics.firHitCount}/{analytics.firPossibleCount} hit
               </span>
@@ -510,7 +611,16 @@ export function AnalyticsView({ analytics, rounds, onLogRound }: AnalyticsViewPr
                 <th className="py-2.5 px-4 text-right">Holes Played</th>
                 <th className="py-2.5 px-4 text-right">Scoring Avg</th>
                 <th className="py-2.5 px-4 text-right">Avg vs Par</th>
-                <th className="py-2.5 px-4 text-right">GIR %</th>
+                <th className="py-2.5 px-4 text-right">
+                  <span className="inline-flex items-center justify-end gap-1">
+                    GIR %
+                    <StatInfoTooltip
+                      size="xs"
+                      title="Greens in Regulation %"
+                      description="Percentage of holes of this par type reached in par minus 2 strokes or fewer."
+                    />
+                  </span>
+                </th>
                 <th className="py-2.5 px-5 text-right">Penalties / Hole</th>
               </tr>
             </thead>

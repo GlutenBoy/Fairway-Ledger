@@ -94,6 +94,21 @@ export async function deleteRoundApi(id: number): Promise<void> {
   );
 }
 
+export async function deleteRoundsBatchApi(
+  ids: number[],
+  userId?: number,
+): Promise<{ deleted: boolean; deletedCount: number }> {
+  return handleResponse<{ deleted: boolean; deletedCount: number }>(
+    await fetch('/api/rounds/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        typeof userId === 'number' ? { ids, userId } : { ids },
+      ),
+    }),
+  );
+}
+
 export async function clearRoundsApi(userId?: number): Promise<void> {
   const qs = typeof userId === 'number' ? `?userId=${encodeURIComponent(userId)}` : '';
   await handleResponse<{ cleared: boolean }>(

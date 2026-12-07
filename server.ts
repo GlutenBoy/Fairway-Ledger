@@ -8,6 +8,7 @@ import {
   deleteCourse,
   deleteCourseTeeBox,
   deleteRound,
+  deleteRoundsByIds,
   deleteUser,
   getUserById,
   listCourses,
@@ -498,6 +499,41 @@ async function startServer() {
     } catch (err) {
       console.error('Failed to delete round:', err);
       res.status(500).json({ error: 'Failed to delete round' });
+    }
+  });
+
+  app.post('/api/rounds/batch-delete', (req, res) => {
+    const rawIds = req.body?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 1000) {
+      res.status(400).json({ error: 'Provide between 1 and 1000 valid round IDs to delete' });
+      return;
+    }
+
+    const ids: number[] = [];
+    for (const item of rawIds) {
+      if (typeof item !== 'number' || !Number.isInteger(item) || item <= 0) {
+        res.status(400).json({ error: 'All round IDs must be positive integers' });
+        return;
+      }
+      ids.push(item);
+    }
+
+    const userId = parseOptionalUserId(req.body?.userId ?? req.query.userId);
+    if (userId === 'invalid') {
+      res.status(400).json({ error: 'Invalid userId' });
+      return;
+    }
+    if (userId !== undefined && !getUserById(userId)) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    try {
+      const deletedCount = deleteRoundsByIds(ids, userId);
+      res.json({ deleted: true, deletedCount });
+    } catch (err) {
+      console.error('Failed to batch delete rounds:', err);
+      res.status(500).json({ error: 'Failed to delete selected rounds' });
     }
   });
 

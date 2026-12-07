@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Upload } from 'lucide-react';
 import {
   addCourseTeeBoxApi,
   clearCoursesApi,
@@ -9,6 +9,7 @@ import {
   deleteCourseApi,
   deleteCourseTeeBoxApi,
   deleteRoundApi,
+  deleteRoundsBatchApi,
   deleteUserApi,
   fetchCourses,
   fetchRounds,
@@ -22,10 +23,11 @@ import {
 } from './api/golfApi.ts';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { CoursesView } from './components/CoursesView.tsx';
-import { GarminImportModal } from './components/GarminImportModal.tsx';
+import { GarminImportModal, type GarminImportMode } from './components/GarminImportModal.tsx';
 import { RoundInspectorDrawer } from './components/RoundInspectorDrawer.tsx';
 import { RoundLedgerTable } from './components/RoundLedgerTable.tsx';
 import { ScorecardModal } from './components/ScorecardModal.tsx';
+import { StatInfoTooltip } from './components/StatInfoTooltip.tsx';
 import { TrendChart } from './components/TrendChart.tsx';
 import { UserSwitcher } from './components/UserSwitcher.tsx';
 import type {
@@ -64,7 +66,7 @@ export default function App() {
   const [courseFilter, setCourseFilter] = useState<string>('all');
 
   const [scorecardOpen, setScorecardOpen] = useState(false);
-  const [garminImportOpen, setGarminImportOpen] = useState(false);
+  const [garminImportMode, setGarminImportMode] = useState<GarminImportMode | null>(null);
   const [editingRound, setEditingRound] = useState<GolfRound | null>(null);
   const [inspectedRoundId, setInspectedRoundId] = useState<number | null>(null);
 
@@ -248,8 +250,8 @@ export default function App() {
   }, [rounds, holeFilter, courseFilter, timeWindow]);
 
   const analytics = useMemo(
-    () => computePerformanceAnalytics(filteredRounds),
-    [filteredRounds],
+    () => computePerformanceAnalytics(filteredRounds, rounds),
+    [filteredRounds, rounds],
   );
 
   const inspectedRound = useMemo(
@@ -295,6 +297,20 @@ export default function App() {
     const updatedUsers = await fetchUsers();
     setUsers(updatedUsers);
     showToast('Round deleted');
+  };
+
+  const handleDeleteSelectedRounds = async (ids: number[]) => {
+    if (ids.length === 0) return;
+    const res = await deleteRoundsBatchApi(ids, activeUser?.id);
+    const deletedSet = new Set(ids);
+    setRounds((prev) => prev.filter((r) => !deletedSet.has(r.id)));
+    if (inspectedRoundId !== null && deletedSet.has(inspectedRoundId)) {
+      setInspectedRoundId(null);
+    }
+    const updatedUsers = await fetchUsers();
+    setUsers(updatedUsers);
+    const count = res.deletedCount || ids.length;
+    showToast(`Deleted ${count} selected round${count === 1 ? '' : 's'}`);
   };
 
   const handleSaveCourse = async (payload: CourseTemplatePayload) => {
@@ -431,9 +447,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#081C15] text-[#E6ECE9] flex flex-col">
-      {/* 3-Zone Top Bar Contract */}
+      {/* 3-Zone Top Bar */}
       <header className="bg-[#0D281E] border-b border-[#1F4A38] sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 lg:gap-6">
           <a
             href="#overview"
             onClick={(e) => {
@@ -445,7 +461,7 @@ export default function App() {
             Fairway Ledger
           </a>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-5 lg:gap-7 text-sm font-medium">
             {(
               [
                 { id: 'overview', label: 'Overview' },
@@ -472,7 +488,29 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setGarminImportMode('single')}
+              aria-label="Import a Round"
+              title="Import a Round"
+              className="min-h-[40px] px-3 lg:px-3.5 py-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#E6ECE9] bg-[#123528] hover:bg-[#163F2F] border border-[#1F4A38] hover:border-[#F5C451]/50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#F5C451]" />
+              <span className="hidden lg:inline">Import a Round</span>
+              <span className="hidden sm:inline lg:hidden">Import</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenNewRound}
+              aria-label="Log a Round Manually"
+              title="Log a Round Manually"
+              className="min-h-[40px] px-3 lg:px-3.5 py-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span className="hidden lg:inline">Log a Round Manually</span>
+              <span className="hidden sm:inline lg:hidden">Log Manual</span>
+            </button>
             <UserSwitcher
               users={users}
               activeUser={activeUser}
@@ -481,14 +519,6 @@ export default function App() {
               onRenameUser={handleRenameUser}
               onDeleteUser={handleDeleteUser}
             />
-            <button
-              type="button"
-              onClick={handleOpenNewRound}
-              className="min-h-[40px] px-3.5 sm:px-4 py-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span className="hidden xs:inline sm:inline">Log Round</span>
-            </button>
           </div>
         </div>
 
@@ -649,7 +679,6 @@ export default function App() {
             onDeleteAllCourses={handleDeleteAllCourses}
             onMergeDuplicateCourses={handleMergeDuplicateCourses}
             onReloadSampleSeason={handleReloadSampleSeason}
-            onImportGarmin={() => setGarminImportOpen(true)}
           />
         ) : activeTab === 'rounds' ? (
           <RoundLedgerTable
@@ -659,7 +688,8 @@ export default function App() {
             activeUserName={activeUser?.name}
             onInspectRound={(r) => setInspectedRoundId(r.id)}
             onLogRound={handleOpenNewRound}
-            onImportGarmin={() => setGarminImportOpen(true)}
+            onImportGarmin={() => setGarminImportMode('batch')}
+            onDeleteSelectedRounds={handleDeleteSelectedRounds}
             onClearAllRounds={handleClearAllRounds}
           />
         ) : activeTab === 'analytics' ? (
@@ -672,7 +702,13 @@ export default function App() {
           <>
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-[#0D281E] border border-[#1F4A38] rounded-xl p-5">
-                <span className="text-xs font-medium text-[#B4C4BC]">Handicap Index</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-[#B4C4BC]">Handicap Index</span>
+                  <StatInfoTooltip
+                    title="WHS Handicap Index"
+                    description="Calculated from the lowest score differentials in your trailing 20-round window (requires at least 3 rounds). Low index shows the lowest Handicap Index reached across your currently selected rounds."
+                  />
+                </div>
                 <div className="mt-2 flex items-baseline justify-between gap-2">
                   <span className="text-2xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
                     {analytics.handicapIndex !== null
@@ -697,9 +733,15 @@ export default function App() {
               </div>
 
               <div className="bg-[#0D281E] border border-[#1F4A38] rounded-xl p-5">
-                <span className="text-xs font-medium text-[#B4C4BC]">
-                  Scoring Average {analytics.isNineHoleOnly ? '(9H)' : '(18H Equiv)'}
-                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-[#B4C4BC]">
+                    Scoring Average {analytics.isNineHoleOnly ? '(9H)' : '(18H Equiv)'}
+                  </span>
+                  <StatInfoTooltip
+                    title="Scoring Average"
+                    description="Average gross score across your selected rounds. When mixing 9- and 18-hole rounds, 9-hole scores are doubled to an 18-hole equivalent. 'Recent' compares the newer half of your selected rounds against the earlier half."
+                  />
+                </div>
                 <div className="mt-2 flex items-baseline justify-between gap-2">
                   <span className="text-2xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
                     {analytics.scoringAverage !== null ? analytics.scoringAverage.toFixed(1) : '—'}
@@ -725,7 +767,13 @@ export default function App() {
               </div>
 
               <div className="bg-[#0D281E] border border-[#1F4A38] rounded-xl p-5">
-                <span className="text-xs font-medium text-[#B4C4BC]">Greens & Fairways</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-[#B4C4BC]">Greens & Fairways</span>
+                  <StatInfoTooltip
+                    title="GIR, FIR & Scrambling"
+                    description="GIR (Greens in Regulation) is reaching the green in par minus 2 strokes or fewer. FIR (Fairways in Regulation) is tee shots hitting the fairway on Par 4s and 5s. Scrambling is making par or better after missing a green."
+                  />
+                </div>
                 <div className="mt-2 flex items-baseline gap-4">
                   <div>
                     <span className="text-2xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
@@ -748,7 +796,13 @@ export default function App() {
               </div>
 
               <div className="bg-[#0D281E] border border-[#1F4A38] rounded-xl p-5">
-                <span className="text-xs font-medium text-[#B4C4BC]">Putts & Penalties</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-[#B4C4BC]">Putts & Penalties</span>
+                  <StatInfoTooltip
+                    title="Putts & Penalties"
+                    description="Average putts and penalty strokes per round (scaled to 18 holes when mixing 9H and 18H). Putts/GIR is average putts on holes where you hit the green in regulation."
+                  />
+                </div>
                 <div className="mt-2 flex items-baseline gap-4">
                   <div>
                     <span className="text-2xl font-mono font-semibold tabular-nums text-[#E6ECE9]">
@@ -798,7 +852,13 @@ export default function App() {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#E6ECE9]">Scoring Mix</span>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#E6ECE9]">
+                      Scoring Mix
+                      <StatInfoTooltip
+                        title="Scoring Mix"
+                        description="Breakdown of individual hole scores relative to par (Birdie or better, Par, Bogey, Double bogey or worse) across your hole-by-hole rounds."
+                      />
+                    </span>
                     <span className="font-mono tabular-nums text-[#B4C4BC]">
                       {analytics.scoringDistribution.total} holes
                     </span>
@@ -843,8 +903,12 @@ export default function App() {
                 </div>
 
                 <div className="pt-3 border-t border-[#1F4A38] space-y-2">
-                  <span className="block text-xs font-medium text-[#E6ECE9]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E6ECE9]">
                     Average by Par Type
+                    <StatInfoTooltip
+                      title="Average by Par Type"
+                      description="Your average strokes and average score relative to par on Par 3, Par 4, and Par 5 holes across your detailed rounds."
+                    />
                   </span>
                   <div className="grid grid-cols-3 gap-2">
                     {analytics.parTypeStats.map((pt) => (
@@ -868,7 +932,13 @@ export default function App() {
 
                 <div className="pt-3 border-t border-[#1F4A38] space-y-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#E6ECE9]">Penalty Shot Impact</span>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#E6ECE9]">
+                      Penalty Shot Impact
+                      <StatInfoTooltip
+                        title="Penalty Shot Impact"
+                        description="Compares your average score vs. par on holes without penalties (Clean Hole Avg) against holes where you took one or more penalty strokes."
+                      />
+                    </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('analytics')}
@@ -931,16 +1001,16 @@ export default function App() {
         onClose={() => setScorecardOpen(false)}
         onSave={handleSaveRound}
         onAddTeeBox={handleAddTeeBox}
-        onOpenGarminImport={() => setGarminImportOpen(true)}
       />
 
       <GarminImportModal
-        isOpen={garminImportOpen}
+        isOpen={garminImportMode !== null}
+        mode={garminImportMode ?? 'batch'}
         existingRounds={rounds}
         courses={courses}
         activeUserId={activeUser?.id}
         activeUserName={activeUser?.name}
-        onClose={() => setGarminImportOpen(false)}
+        onClose={() => setGarminImportMode(null)}
         onImported={handleGarminImported}
       />
 
