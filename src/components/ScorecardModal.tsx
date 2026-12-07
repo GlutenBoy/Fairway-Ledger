@@ -121,6 +121,15 @@ export function ScorecardModal({
   const initializedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!isOpen) {
       initializedKeyRef.current = null;
       return;
@@ -607,50 +616,73 @@ export function ScorecardModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#081C15] md:bg-black/65 md:backdrop-blur-[2px] flex md:items-center md:justify-center p-0 md:p-4 overflow-hidden md:overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="scorecard-modal-title"
     >
-      <div className="bg-[#0D281E] border border-[#1F4A38] rounded-2xl w-full max-w-5xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden my-auto">
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-[#1F4A38] bg-[#0D281E] shrink-0">
-          <div>
-            <h2 id="scorecard-modal-title" className="text-lg font-semibold text-[#F5C451]">
-              {initialRound ? 'Edit Golf Round' : 'Log Golf Round'}
-              {activeUserName ? ` · ${activeUserName}` : ''}
-            </h2>
-            <p className="text-xs text-[#B4C4BC] mt-0.5">
-              Enter hole-by-hole strokes, putts, penalty shots, fairways, and greens—saved directly to SQLite.
-            </p>
+      <div className="bg-[#0D281E] w-full h-[100dvh] md:h-auto md:max-w-5xl md:max-h-[94vh] md:border md:border-[#1F4A38] md:rounded-2xl md:shadow-2xl flex flex-col overflow-hidden md:my-auto">
+        <div className="flex items-center justify-between gap-2 md:gap-4 px-3 py-2 md:px-5 md:py-4 border-b border-[#1F4A38] bg-[#0D281E] shrink-0">
+          <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Back"
+              className="md:hidden min-h-[38px] min-w-[38px] -ml-1 flex items-center justify-center rounded-lg text-[#B4C4BC] hover:text-[#F5C451] hover:bg-[#163F2F] transition-colors cursor-pointer shrink-0"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h2
+                id="scorecard-modal-title"
+                className="text-sm md:text-lg font-semibold text-[#F5C451] truncate leading-tight"
+              >
+                {initialRound ? 'Edit Round' : 'Log Round'}
+                {activeUserName ? (
+                  <span className="text-xs md:text-lg font-normal md:font-semibold text-[#B4C4BC] md:text-[#F5C451]">
+                    {' '}· {activeUserName}
+                  </span>
+                ) : null}
+              </h2>
+              <p className="hidden md:block text-xs text-[#B4C4BC] mt-0.5">
+                Enter hole-by-hole strokes, putts, penalty shots, fairways, and greens—saved directly to SQLite.
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {entryMode === 'detailed' && (
+              <span className="md:hidden text-xs font-mono font-semibold tabular-nums text-[#E6ECE9] whitespace-nowrap">
+                {totals.score}{' '}
+                <span className="text-[#F5C451]">({formatToPar(totals.toPar)})</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={onClose}
               aria-label="Close scorecard"
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#B4C4BC] hover:text-[#F5C451] hover:bg-[#163F2F] transition-colors cursor-pointer"
+              className="hidden md:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#B4C4BC] hover:text-[#F5C451] hover:bg-[#163F2F] transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-5 bg-[#081C15]">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-3 py-3 md:p-5 space-y-3 md:space-y-5 bg-[#081C15]">
           {errorMsg && (
-            <div className="px-4 py-3 rounded-lg border border-[#F87171]/40 bg-[#7F1D1D]/40 text-xs font-medium text-[#FCA5A5]">
+            <div className="px-3 py-2 md:px-4 md:py-3 rounded-lg border border-[#F87171]/40 bg-[#7F1D1D]/40 text-xs font-medium text-[#FCA5A5]">
               {errorMsg}
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            <div className="md:col-span-4">
-              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+          <div className="grid grid-cols-2 md:grid-cols-12 gap-2.5 md:gap-4">
+            <div className="col-span-2 md:col-span-4">
+              <label className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">
                 Saved Course Template
               </label>
               <select
                 value={selectedCourseId}
                 onChange={(e) => handleSelectSavedCourse(e.target.value)}
-                className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+                className="w-full h-9 md:h-10 px-2.5 md:px-3 text-xs md:text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
               >
                 <option value="custom">New or Custom Course</option>
                 {courses.map((c) => {
@@ -664,8 +696,8 @@ export function ScorecardModal({
               </select>
             </div>
 
-            <div className="md:col-span-3">
-              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">
+            <div className={`${isParLocked ? 'hidden md:block' : 'col-span-2'} md:col-span-3`}>
+              <label className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">
                 Course Name
               </label>
               <input
@@ -675,7 +707,7 @@ export function ScorecardModal({
                 value={courseName}
                 onChange={(e) => setCourseName(e.target.value)}
                 placeholder="e.g. Pebble Ridge Municipal"
-                className={`w-full h-10 px-3 text-sm border border-[#1F4A38] rounded-lg placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451] ${
+                className={`w-full h-9 md:h-10 px-2.5 md:px-3 text-xs md:text-sm border border-[#1F4A38] rounded-lg placeholder:text-[#8DA398] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451] ${
                   isParLocked
                     ? 'bg-[#0D281E]/60 text-[#B4C4BC] cursor-default'
                     : 'bg-[#0D281E] text-[#E6ECE9]'
@@ -683,14 +715,14 @@ export function ScorecardModal({
               />
             </div>
 
-            <div className="md:col-span-3">
-              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Tee Box</label>
+            <div className="col-span-1 md:col-span-3">
+              <label className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">Tee Box</label>
               {selectedCourse ? (
                 <select
                   aria-label="Select tee box"
                   value={addingTeeForCourse ? '__add_new__' : teeName}
                   onChange={(e) => handleSelectCourseTee(e.target.value)}
-                  className="w-full h-10 px-3 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451] cursor-pointer"
+                  className="w-full h-9 md:h-10 px-2.5 md:px-3 text-xs md:text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451] cursor-pointer"
                 >
                   {!selectedCourse.teeBoxes.some((tb) => tb.name === teeName) && teeName.trim() && (
                     <option value={teeName}>{teeName}</option>
@@ -716,7 +748,7 @@ export function ScorecardModal({
                         setTeeName(e.target.value);
                       }
                     }}
-                    className={`${customTeeMode ? 'w-28' : 'w-full'} h-10 px-2.5 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] cursor-pointer`}
+                    className={`${customTeeMode ? 'w-24 md:w-28' : 'w-full'} h-9 md:h-10 px-2 md:px-2.5 text-xs md:text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] cursor-pointer`}
                   >
                     {STANDARD_TEE_NAMES.map((tName) => (
                       <option key={tName} value={tName}>
@@ -732,21 +764,21 @@ export function ScorecardModal({
                       value={teeName}
                       onChange={(e) => setTeeName(e.target.value)}
                       placeholder="Tee name"
-                      className="flex-1 min-w-0 h-10 px-2.5 text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                      className="flex-1 min-w-0 h-9 md:h-10 px-2 md:px-2.5 text-xs md:text-sm bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
                     />
                   )}
                 </div>
               )}
             </div>
 
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Date Played</label>
+            <div className="col-span-1 md:col-span-2">
+              <label className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">Date Played</label>
               <input
                 type="date"
                 required
                 value={playedAt}
                 onChange={(e) => setPlayedAt(e.target.value)}
-                className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
+                className="w-full h-9 md:h-10 px-2 md:px-3 text-xs md:text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9] focus:outline-none focus:ring-2 focus:ring-[#F5C451]/30 focus:border-[#F5C451]"
               />
             </div>
           </div>
@@ -839,25 +871,25 @@ export function ScorecardModal({
             </div>
           )}
 
-          <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#1F4A38]">
-            <div className="flex flex-wrap items-end gap-4">
+          <div className="flex flex-wrap items-end justify-between gap-2.5 md:gap-4 pb-3 md:pb-4 border-b border-[#1F4A38]">
+            <div className="flex flex-wrap items-end gap-2 md:gap-4">
               <div>
-                <span className="block text-xs font-medium text-[#B4C4BC] mb-1">Format</span>
+                <span className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">Format</span>
                 {isParLocked ? (
-                  <div className="h-10 px-3 inline-flex items-center gap-1.5 bg-[#0D281E]/70 border border-[#1F4A38] rounded-lg text-xs font-mono text-[#E6ECE9]">
+                  <div className="h-9 md:h-10 px-2.5 md:px-3 inline-flex items-center gap-1.5 bg-[#0D281E]/70 border border-[#1F4A38] rounded-lg text-[11px] md:text-xs font-mono text-[#E6ECE9]">
                     <Lock className="w-3 h-3 text-[#8DA398]" />
                     <span>
-                      {holeCount} Holes · Par {entryMode === 'detailed' ? totals.par : summaryPar}
+                      {holeCount}H · Par {entryMode === 'detailed' ? totals.par : summaryPar}
                     </span>
                   </div>
                 ) : (
-                  <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
+                  <div className="inline-flex p-0.5 md:p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
                     {([18, 9] as const).map((cnt) => (
                       <button
                         key={cnt}
                         type="button"
                         onClick={() => handleChangeHoleCount(cnt)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`px-2.5 py-1 md:px-3 md:py-1.5 text-[11px] md:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           holeCount === cnt
                             ? 'bg-[#163F2F] text-[#F5C451] font-semibold'
                             : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
@@ -870,8 +902,8 @@ export function ScorecardModal({
                 )}
               </div>
 
-              <div className="w-24">
-                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Rating</label>
+              <div className="w-[72px] md:w-24">
+                <label className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">Rating</label>
                 <input
                   type="number"
                   step="0.1"
@@ -879,30 +911,30 @@ export function ScorecardModal({
                   max="85"
                   value={courseRating}
                   onChange={(e) => setCourseRating(e.target.value)}
-                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                  className="w-full h-9 md:h-10 px-2 md:px-3 text-xs md:text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
                 />
               </div>
 
-              <div className="w-24">
-                <label className="block text-xs font-medium text-[#B4C4BC] mb-1">Slope</label>
+              <div className="w-[68px] md:w-24">
+                <label className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">Slope</label>
                 <input
                   type="number"
                   min="55"
                   max="155"
                   value={slopeRating}
                   onChange={(e) => setSlopeRating(e.target.value)}
-                  className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
+                  className="w-full h-9 md:h-10 px-2 md:px-3 text-xs md:text-sm font-mono tabular-nums bg-[#0D281E] border border-[#1F4A38] rounded-lg text-[#E6ECE9]"
                 />
               </div>
             </div>
 
             <div>
-              <span className="block text-xs font-medium text-[#B4C4BC] mb-1">Entry Mode</span>
-              <div className="inline-flex p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
+              <span className="block text-[11px] md:text-xs font-medium text-[#B4C4BC] mb-0.5 md:mb-1">Entry Mode</span>
+              <div className="inline-flex p-0.5 md:p-1 bg-[#0D281E] border border-[#1F4A38] rounded-lg">
                 <button
                   type="button"
                   onClick={() => setEntryMode('detailed')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2.5 py-1 md:px-3 md:py-1.5 text-[11px] md:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     entryMode === 'detailed'
                       ? 'bg-[#F5C451] text-[#081C15] font-semibold'
                       : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
@@ -913,7 +945,7 @@ export function ScorecardModal({
                 <button
                   type="button"
                   onClick={() => setEntryMode('summary')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2.5 py-1 md:px-3 md:py-1.5 text-[11px] md:text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     entryMode === 'summary'
                       ? 'bg-[#F5C451] text-[#081C15] font-semibold'
                       : 'text-[#B4C4BC] hover:text-[#E6ECE9]'
@@ -926,14 +958,17 @@ export function ScorecardModal({
           </div>
 
           {entryMode === 'detailed' ? (
-            <div className="space-y-4">
+            <div className="space-y-3 md:space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#B4C4BC]">
-                  Select a hole below to edit stats, or tap any cell in the scorecard grid
+                <span className="text-[11px] md:text-xs font-medium text-[#B4C4BC]">
+                  <span className="md:hidden">Tap a hole below to edit stats</span>
+                  <span className="hidden md:inline">
+                    Select a hole below to edit stats, or tap any cell in the scorecard grid
+                  </span>
                 </span>
                 {!isParLocked && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-[#8DA398] mr-1">Par layout:</span>
+                    <span className="text-[11px] md:text-xs text-[#8DA398] mr-1">Par layout:</span>
                     {Object.keys(PRESET_PARS)
                       .filter((key) =>
                         holeCount === 9 ? key.includes('9H') : !key.includes('9H'),
@@ -943,7 +978,7 @@ export function ScorecardModal({
                           key={presetKey}
                           type="button"
                           onClick={() => applyPresetPars(presetKey)}
-                          className="px-2.5 py-1 text-xs font-medium text-[#B4C4BC] hover:text-[#F5C451] bg-[#0D281E] hover:bg-[#163F2F] border border-[#1F4A38] rounded-md transition-colors cursor-pointer"
+                          className="px-2 py-1 md:px-2.5 text-[11px] md:text-xs font-medium text-[#B4C4BC] hover:text-[#F5C451] bg-[#0D281E] hover:bg-[#163F2F] border border-[#1F4A38] rounded-md transition-colors cursor-pointer"
                         >
                           {presetKey}
                         </button>
@@ -952,7 +987,7 @@ export function ScorecardModal({
                 )}
               </div>
 
-              <div className="grid grid-cols-9 gap-1.5">
+              <div className="grid grid-cols-6 sm:grid-cols-9 gap-1 sm:gap-1.5">
                 {holes.map((h, idx) => {
                   const isActive = idx === activeHoleIdx;
                   return (
@@ -960,7 +995,7 @@ export function ScorecardModal({
                       key={h.holeNumber}
                       type="button"
                       onClick={() => setActiveHoleIdx(idx)}
-                      className={`min-h-[54px] p-1.5 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                      className={`min-h-[46px] sm:min-h-[54px] p-1 sm:p-1.5 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                         isActive
                           ? 'border-[#F5C451] bg-[#163F2F] ring-1 ring-[#F5C451]'
                           : 'border-[#1F4A38] bg-[#0D281E] hover:bg-[#123528]'
@@ -982,32 +1017,32 @@ export function ScorecardModal({
                 })}
               </div>
 
-              <div className="border border-[#1F4A38] rounded-xl p-4 bg-[#0D281E]">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-4 border-b border-[#1F4A38]">
-                  <div className="flex items-center gap-3">
-                    <span className="text-base font-semibold text-[#F5C451] font-mono tabular-nums">
+              <div className="border border-[#1F4A38] rounded-xl p-3 md:p-4 bg-[#0D281E]">
+                <div className="flex flex-wrap items-center justify-between gap-2 md:gap-3 pb-2.5 mb-3 md:pb-3 md:mb-4 border-b border-[#1F4A38]">
+                  <div className="flex items-center gap-2 md:gap-3">
+                    <span className="text-sm md:text-base font-semibold text-[#F5C451] font-mono tabular-nums">
                       Hole {activeHole.holeNumber}
                     </span>
                     <span aria-hidden="true" className="text-[#8DA398]">·</span>
-                    <span className="text-sm font-medium text-[#E6ECE9]">
+                    <span className="text-xs md:text-sm font-medium text-[#E6ECE9]">
                       {getScoreLabel(activeHole.strokes, activeHole.par)}
                     </span>
                     {activeHole.penalties > 0 && (
                       <>
                         <span aria-hidden="true" className="text-[#8DA398]">·</span>
-                        <span className="text-xs font-medium text-[#FB923C] font-mono tabular-nums">
-                          {activeHole.penalties} penalty stroke{activeHole.penalties > 1 ? 's' : ''}
+                        <span className="text-[11px] md:text-xs font-medium text-[#FB923C] font-mono tabular-nums">
+                          {activeHole.penalties} pen
                         </span>
                       </>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 md:gap-2">
                     <button
                       type="button"
                       disabled={activeHoleIdx === 0}
                       onClick={() => setActiveHoleIdx((i) => Math.max(0, i - 1))}
-                      className="min-h-[40px] px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-[#1F4A38] bg-[#123528] text-[#E6ECE9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                      className="min-h-[38px] md:min-h-[40px] px-2.5 md:px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-[#1F4A38] bg-[#123528] text-[#E6ECE9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                     >
                       <ChevronLeft className="w-4 h-4" />
                       Prev
@@ -1016,7 +1051,7 @@ export function ScorecardModal({
                       type="button"
                       disabled={activeHoleIdx === holes.length - 1}
                       onClick={() => setActiveHoleIdx((i) => Math.min(holes.length - 1, i + 1))}
-                      className="min-h-[40px] px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-[#1F4A38] bg-[#123528] text-[#E6ECE9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                      className="min-h-[38px] md:min-h-[40px] px-2.5 md:px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-[#1F4A38] bg-[#123528] text-[#E6ECE9] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                     >
                       Next
                       <ChevronRight className="w-4 h-4" />
@@ -1024,7 +1059,7 @@ export function ScorecardModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+                <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5 md:gap-4">
                   <div>
                     <span className="block text-xs font-medium text-[#B4C4BC] mb-1.5">Par</span>
                     {isParLocked ? (
@@ -1153,7 +1188,7 @@ export function ScorecardModal({
                         Par 3 (N/A)
                       </div>
                     ) : (
-                      <div className="grid grid-cols-3 gap-1 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg">
+                      <div className="grid grid-cols-3 gap-0.5 md:gap-1 p-1 bg-[#081C15] border border-[#1F4A38] rounded-lg">
                         {(
                           [
                             { id: 'left', label: 'Left' },
@@ -1165,7 +1200,7 @@ export function ScorecardModal({
                             key={opt.id}
                             type="button"
                             onClick={() => handleFairwayChange(activeHoleIdx, opt.id)}
-                            className={`min-h-[40px] text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                            className={`min-h-[40px] text-[11px] md:text-xs font-medium rounded-md transition-colors cursor-pointer ${
                               activeHole.fairway === opt.id
                                 ? opt.id === 'hit'
                                   ? 'bg-[#4ADE80] text-[#081C15] font-semibold'
@@ -1412,9 +1447,9 @@ export function ScorecardModal({
             />
           </div>
 
-          <div className="pt-4 border-t border-[#1F4A38] flex flex-wrap items-center justify-between gap-4">
+          <div className="pt-3 md:pt-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:pb-0 border-t border-[#1F4A38] flex flex-wrap items-center justify-between gap-3 md:gap-4">
             {entryMode === 'detailed' ? (
-              <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums text-[#B4C4BC]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 md:gap-4 text-xs font-mono tabular-nums text-[#B4C4BC]">
                 <span>
                   Gross:{' '}
                   <strong className="text-[#F5C451] text-sm">
@@ -1438,18 +1473,18 @@ export function ScorecardModal({
               </div>
             )}
 
-            <div className="flex items-center gap-3 ml-auto">
+            <div className="flex items-center gap-2.5 md:gap-3 w-full sm:w-auto sm:ml-auto">
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[40px] px-4 py-2 text-xs font-medium text-[#B4C4BC] hover:text-[#E6ECE9] border border-[#1F4A38] rounded-lg bg-[#0D281E] transition-colors cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] md:min-h-[40px] px-4 py-2 text-xs font-medium text-[#B4C4BC] hover:text-[#E6ECE9] border border-[#1F4A38] rounded-lg bg-[#0D281E] transition-colors cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="min-h-[40px] px-5 py-2 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
+                className="flex-1 sm:flex-none min-h-[44px] md:min-h-[40px] px-5 py-2 text-xs font-semibold text-[#081C15] bg-[#F5C451] hover:bg-[#FCD34D] rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
               >
                 {saving ? 'Saving...' : initialRound ? 'Update Round' : 'Save Round'}
               </button>
