@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import {
@@ -22,6 +23,12 @@ import {
   upsertCourse,
   upsertCourseTeeBox,
 } from './server/db.ts';
+import {
+  MAX_SCORECARD_IMAGES,
+  ScorecardScanError,
+  scanScorecardImages,
+  type ScorecardImageInput,
+} from './server/scorecardScanner.ts';
 import type {
   CourseTeeBoxPayload,
   CourseTemplatePayload,
@@ -346,7 +353,7 @@ async function startServer() {
   seedSampleSeason(false);
 
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, database: 'sqlite' });
@@ -851,6 +858,63 @@ async function startServer() {
     } catch (err) {
       console.error('Failed to batch import rounds:', err);
       res.status(500).json({ error: 'Failed to import rounds into SQLite database' });
+    }
+  });
+
+  app.post('/api/scorecards/scan', async (req, res) => {
+    const rawImages = req.body?.images;
+    let images: ScorecardImageInput[] = [];
+
+    if (Array.isArray(rawImages)) {
+      if (rawImages.length === 0) {
+        res.status(400).json({ error: 'Please provide at least one scorecard photo to scan.' });
+        return;
+      }
+      if (rawImages.length > MAX_SCORECARD_IMAGES) {
+        res.status(400).json({
+          error: `You can scan up to ${MAX_SCORECARD_IMAGES} scorecard photos at once.`,
+        });
+        return;
+      }
+      for (let i = 0; i < rawImages.length; i++) {
+        const entry = rawImages[i] as Record<string, unknown> | null;
+        const b64 = entry?.imageBase64;
+        const mime = entry?.mimeType;
+        if (typeof b64 !== 'string' || !b64.trim()) {
+          res.status(400).json({ error: `Photo ${i + 1} is missing image data.` });
+          return;
+        }
+        if (typeof mime !== 'string' || !mime.trim()) {
+          res.status(400).json({ error: `Photo ${i + 1} is missing image MIME type.` });
+          return;
+        }
+        images.push({ imageBase64: b64, mimeType: mime });
+      }
+    } else {
+      const rawImage = req.body?.imageBase64;
+      const rawMime = req.body?.mimeType;
+      if (typeof rawImage !== 'string' || !rawImage.trim()) {
+        res.status(400).json({ error: 'Please provide at least one scorecard photo to scan.' });
+        return;
+      }
+      if (typeof rawMime !== 'string' || !rawMime.trim()) {
+        res.status(400).json({ error: 'Missing image MIME type.' });
+        return;
+      }
+      images = [{ imageBase64: rawImage, mimeType: rawMime }];
+    }
+
+    try {
+      const savedCourses = listCourses();
+      const scan = await scanScorecardImages(images, savedCourses);
+      res.json({ scan });
+    } catch (err) {
+      if (err instanceof ScorecardScanError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      console.error('Unexpected scorecard scan error:', err);
+      res.status(500).json({ error: 'Unable to scan scorecard photo right now. Please try again.' });
     }
   });
 

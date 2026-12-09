@@ -1,5 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Lock, Minus, Plus, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Image as ImageIcon,
+  Loader2,
+  Lock,
+  Maximize2,
+  Minus,
+  Plus,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 import type {
   CourseTeeBox,
   CourseTeeBoxPayload,
@@ -10,9 +25,22 @@ import type {
   GolfRoundPayload,
   HoleCount,
   HoleRecord,
+  ScannedScorecardPlayer,
+  ScannedScorecardResult,
 } from '../types/golf.ts';
+import { scanScorecardPhotosApi } from '../api/golfApi.ts';
 import { computeAutoGir, formatToPar } from '../utils/golfStats.ts';
+import { prepareScorecardImage } from '../utils/imageResize.ts';
 import { getScoreLabel, ScoreNotation } from './ScoreBadge.tsx';
+
+const MAX_SCAN_PHOTOS = 6;
+
+interface ScannedPhotoItem {
+  id: string;
+  base64: string;
+  mimeType: string;
+  previewDataUrl: string;
+}
 
 const STANDARD_TEE_NAMES = [
   'Black',
@@ -65,6 +93,39 @@ function createDefaultHoles(holeCount: HoleCount, pars?: Array<3 | 4 | 5>): Hole
   }));
 }
 
+function pickBestPlayerIndex(
+  players: ScannedScorecardPlayer[],
+  activeUserName?: string,
+): number {
+  if (players.length <= 1 || !activeUserName?.trim()) return 0;
+  const target = activeUserName.trim().toLowerCase();
+  const targetTokens = target.split(/\s+/).filter(Boolean);
+  const targetFirst = targetTokens[0] ?? '';
+  const targetInitials = targetTokens.map((t) => t[0]).join('');
+
+  const exactIdx = players.findIndex((p) => p.name.trim().toLowerCase() === target);
+  if (exactIdx >= 0) return exactIdx;
+
+  const firstIdx = players.findIndex((p) => {
+    const pName = p.name.trim().toLowerCase();
+    return (
+      (targetFirst.length >= 2 && pName.includes(targetFirst)) ||
+      (pName.length >= 2 && target.includes(pName))
+    );
+  });
+  if (firstIdx >= 0) return firstIdx;
+
+  if (targetInitials.length >= 2) {
+    const initialsIdx = players.findIndex((p) => {
+      const cleaned = p.name.trim().toLowerCase().replace(/[^a-z]/g, '');
+      return cleaned === targetInitials;
+    });
+    if (initialsIdx >= 0) return initialsIdx;
+  }
+
+  return 0;
+}
+
 export function ScorecardModal({
   isOpen,
   initialRound,
@@ -109,6 +170,20 @@ export function ScorecardModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanResult, setScanResult] = useState<ScannedScorecardResult | null>(null);
+  const [selectedPlayerIdx, setSelectedPlayerIdx] = useState(0);
+  const [scannedPhotos, setScannedPhotos] = useState<ScannedPhotoItem[]>([]);
+  const [photoExpanded, setPhotoExpanded] = useState(false);
+  const [zoomPhotoIdx, setZoomPhotoIdx] = useState<number | null>(null);
+
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const scannedPhotosRef = useRef<ScannedPhotoItem[]>([]);
+  scannedPhotosRef.current = scannedPhotos;
+
   const selectedCourse = useMemo(
     () =>
       selectedCourseId !== 'custom'
@@ -130,8 +205,39 @@ export function ScorecardModal({
   }, [isOpen]);
 
   useEffect(() => {
+    if (zoomPhotoIdx === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setZoomPhotoIdx(null);
+      } else if (e.key === 'ArrowLeft') {
+        setZoomPhotoIdx((idx) => (idx !== null && idx > 0 ? idx - 1 : idx));
+      } else if (e.key === 'ArrowRight') {
+        setZoomPhotoIdx((idx) =>
+          idx !== null && idx < scannedPhotosRef.current.length - 1 ? idx + 1 : idx,
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomPhotoIdx]);
+
+  const resetScanState = () => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setScanning(false);
+    setScanError(null);
+    setScanResult(null);
+    setSelectedPlayerIdx(0);
+    setScannedPhotos([]);
+    setPhotoExpanded(false);
+    setZoomPhotoIdx(null);
+  };
+
+  useEffect(() => {
     if (!isOpen) {
       initializedKeyRef.current = null;
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = null;
       return;
     }
     const openKey = initialRound ? `edit:${initialRound.id}` : 'new';
@@ -142,6 +248,7 @@ export function ScorecardModal({
     setActiveHoleIdx(0);
     setAddingTeeForCourse(false);
     setCustomTeeMode(false);
+    resetScanState();
 
     if (initialRound) {
       setEntryMode(initialRound.entryMode);
@@ -501,6 +608,259 @@ export function ScorecardModal({
     updateHoleAt(idx, (h) => ({ ...h, gir: !h.gir }));
   };
 
+  const applyPlayerHoles = (
+    player: ScannedScorecardPlayer,
+    overridePars?: Array<3 | 4 | 5>,
+  ) => {
+    const hydrated: HoleRecord[] = player.holes.map((h, i) => {
+      const par = overridePars && overridePars[i] ? overridePars[i] : h.par;
+      const strokes = Math.max(1, Math.min(20, h.strokes));
+      const putts = Math.max(0, Math.min(strokes, h.putts));
+      const penalties = Math.max(0, Math.min(10, strokes - putts, h.penalties));
+      const fairway: FairwayResult =
+        par === 3 ? 'na' : h.fairway === 'na' ? 'na' : h.fairway;
+      const gir = computeAutoGir(par, strokes, putts);
+      return {
+        holeNumber: i + 1,
+        par,
+        strokes,
+        putts,
+        penalties,
+        fairway,
+        gir,
+      };
+    });
+
+    setHoles(hydrated);
+    setManualGirOverrides({});
+    setActiveHoleIdx(
+      player.uncertainHoles.length > 0
+        ? Math.max(0, Math.min(hydrated.length - 1, player.uncertainHoles[0] - 1))
+        : 0,
+    );
+
+    const parSum = hydrated.reduce((s, h) => s + h.par, 0);
+    const scoreSum = hydrated.reduce((s, h) => s + h.strokes, 0);
+    const puttsSum = hydrated.reduce((s, h) => s + h.putts, 0);
+    const penSum = hydrated.reduce((s, h) => s + h.penalties, 0);
+    const trackedFir = hydrated.filter((h) => h.par !== 3 && h.fairway !== 'na');
+    const firHit = trackedFir.filter((h) => h.fairway === 'hit').length;
+    const girHit = hydrated.filter((h) => h.gir).length;
+
+    setSummaryPar(String(parSum));
+    setSummaryScore(String(scoreSum));
+    setSummaryPutts(String(puttsSum));
+    setSummaryPenalties(String(penSum));
+    setSummaryFirHit(trackedFir.length > 0 ? String(firHit) : '');
+    setSummaryFirPossible(
+      String(trackedFir.length > 0 ? trackedFir.length : hydrated.filter((h) => h.par !== 3).length),
+    );
+    setSummaryGir(String(girHit));
+  };
+
+  const applyScannedScorecard = (scan: ScannedScorecardResult, playerIdx: number) => {
+    const safeIdx = Math.max(0, Math.min(scan.players.length - 1, playerIdx));
+    const chosenPlayer = scan.players[safeIdx];
+    if (!chosenPlayer) return;
+
+    setEntryMode('detailed');
+    setAddingTeeForCourse(false);
+    setErrorMsg(null);
+
+    if (scan.playedAt) {
+      setPlayedAt(scan.playedAt);
+    }
+
+    const matchedCourse =
+      scan.matchedCourseId !== null
+        ? courses.find((c) => c.id === scan.matchedCourseId) ?? null
+        : null;
+
+    let overridePars: Array<3 | 4 | 5> | undefined;
+
+    if (matchedCourse && matchedCourse.holeCount === scan.holeCount) {
+      const matchedTee =
+        (scan.matchedTeeName
+          ? matchedCourse.teeBoxes.find(
+              (tb) => tb.name.toLowerCase() === scan.matchedTeeName?.toLowerCase(),
+            )
+          : undefined) ??
+        matchedCourse.teeBoxes.find(
+          (tb) => tb.name.toLowerCase() === matchedCourse.teeName.toLowerCase(),
+        ) ??
+        matchedCourse.teeBoxes[0];
+
+      const activePars =
+        matchedTee && matchedTee.holePars.length === matchedCourse.holeCount
+          ? matchedTee.holePars
+          : matchedCourse.holePars;
+
+      overridePars = activePars;
+      setSelectedCourseId(String(matchedCourse.id));
+      setCourseName(matchedCourse.name);
+      setHoleCount(matchedCourse.holeCount);
+      setTeeName(matchedTee?.name ?? matchedCourse.teeName);
+      setCustomTeeMode(false);
+      const rawRating = matchedTee?.courseRating ?? matchedCourse.courseRating;
+      const effectiveRating =
+        matchedCourse.holeCount === 9 && rawRating > 45
+          ? Math.round(rawRating * 5) / 10
+          : rawRating;
+      setCourseRating(String(effectiveRating));
+      setSlopeRating(String(matchedTee?.slopeRating ?? matchedCourse.slopeRating));
+    } else {
+      setSelectedCourseId('custom');
+      setHoleCount(scan.holeCount);
+      if (scan.courseName) {
+        setCourseName(scan.courseName);
+      }
+      const nextTee = scan.teeName?.trim() || 'White';
+      const isStandard = STANDARD_TEE_NAMES.some(
+        (n) => n.toLowerCase() === nextTee.toLowerCase(),
+      );
+      setCustomTeeMode(!isStandard);
+      setTeeName(
+        isStandard
+          ? (STANDARD_TEE_NAMES.find((n) => n.toLowerCase() === nextTee.toLowerCase()) ?? nextTee)
+          : nextTee,
+      );
+      if (scan.courseRating !== null) {
+        setCourseRating(String(scan.courseRating));
+      } else {
+        setCourseRating(scan.holeCount === 9 ? '35.5' : '71.5');
+      }
+      if (scan.slopeRating !== null) {
+        setSlopeRating(String(scan.slopeRating));
+      } else {
+        setSlopeRating('120');
+      }
+    }
+
+    setSelectedPlayerIdx(safeIdx);
+    applyPlayerHoles(chosenPlayer, overridePars);
+  };
+
+  const handleSelectScannedPlayer = (idx: number) => {
+    if (!scanResult) return;
+    const chosen = scanResult.players[idx];
+    if (!chosen) return;
+    setSelectedPlayerIdx(idx);
+    const activePars =
+      selectedCourse && selectedCourse.holeCount === chosen.holes.length
+        ? (selectedCourse.teeBoxes.find(
+            (tb) => tb.name.toLowerCase() === teeName.toLowerCase(),
+          )?.holePars ?? selectedCourse.holePars)
+        : undefined;
+    applyPlayerHoles(chosen, activePars);
+  };
+
+  const runScorecardScan = async (photos: ScannedPhotoItem[]) => {
+    if (photos.length === 0) return;
+
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
+    setScanError(null);
+    setErrorMsg(null);
+    setScanning(true);
+
+    try {
+      const scan = await scanScorecardPhotosApi(
+        photos.map((p) => ({ imageBase64: p.base64, mimeType: p.mimeType })),
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+
+      setScanResult(scan);
+      const bestIdx = pickBestPlayerIndex(scan.players, activeUserName);
+      applyScannedScorecard(scan, bestIdx);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : 'Could not read those scorecard photos. Try clearer, well-lit shots.',
+      );
+    } finally {
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        setScanning(false);
+      }
+    }
+  };
+
+  const handleScorecardFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pickedFiles = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (pickedFiles.length === 0) return;
+
+    const existing = scannedPhotosRef.current;
+    const remainingSlots = MAX_SCAN_PHOTOS - existing.length;
+    if (remainingSlots <= 0) {
+      setScanError(`Maximum of ${MAX_SCAN_PHOTOS} photos reached. Remove a page to add another.`);
+      return;
+    }
+
+    const filesToProcess = pickedFiles.slice(0, remainingSlots);
+    const trimmedCount = pickedFiles.length - filesToProcess.length;
+
+    setScanError(null);
+    setErrorMsg(null);
+
+    try {
+      const maxDim = existing.length + filesToProcess.length > 1 ? 1600 : 1800;
+      const preparedList = await Promise.all(
+        filesToProcess.map((file) => prepareScorecardImage(file, maxDim, 0.85)),
+      );
+      const addedItems: ScannedPhotoItem[] = preparedList.map((prepared, i) => ({
+        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+        base64: prepared.base64,
+        mimeType: prepared.mimeType,
+        previewDataUrl: prepared.previewDataUrl,
+      }));
+      const nextPhotos = [...existing, ...addedItems];
+      setScannedPhotos(nextPhotos);
+      setZoomPhotoIdx(null);
+
+      await runScorecardScan(nextPhotos);
+
+      if (trimmedCount > 0) {
+        setScanError(
+          `Only the first ${MAX_SCAN_PHOTOS} scorecard pages were included (${trimmedCount} extra skipped).`,
+        );
+      }
+    } catch (err) {
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : 'Could not process the selected photo(s). Please try JPEG, PNG, or WebP images.',
+      );
+    }
+  };
+
+  const handleRemoveScannedPhoto = (photoId: string) => {
+    const nextPhotos = scannedPhotos.filter((p) => p.id !== photoId);
+    if (nextPhotos.length === 0) {
+      resetScanState();
+      return;
+    }
+    setScannedPhotos(nextPhotos);
+    setZoomPhotoIdx((prev) =>
+      prev === null ? null : Math.min(prev, nextPhotos.length - 1),
+    );
+    void runScorecardScan(nextPhotos);
+  };
+
+  const handleCancelScan = () => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setScanning(false);
+    setScanError(null);
+  };
+
   const totals = useMemo(() => {
     const par = holes.reduce((s, h) => s + h.par, 0);
     const score = holes.reduce((s, h) => s + h.strokes, 0);
@@ -516,6 +876,8 @@ export function ScorecardModal({
   if (!isOpen) return null;
 
   const activeHole = holes[activeHoleIdx] ?? holes[0];
+  const selectedScannedPlayer = scanResult ? (scanResult.players[selectedPlayerIdx] ?? null) : null;
+  const uncertainHoleSet = new Set(selectedScannedPlayer?.uncertainHoles ?? []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -668,6 +1030,378 @@ export function ScorecardModal({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-3 py-3 md:p-5 space-y-3 md:space-y-5 bg-[#081C15]">
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleScorecardFilePicked}
+            className="hidden"
+          />
+          <input
+            ref={uploadInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleScorecardFilePicked}
+            className="hidden"
+          />
+
+          <div className="rounded-xl border border-[#1F4A38] bg-[#0D281E] overflow-hidden">
+            {scanning ? (
+              <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {scannedPhotos.length > 0 && (
+                    <div className="flex items-center -space-x-2 shrink-0">
+                      {scannedPhotos.slice(0, 3).map((photo, idx) => (
+                        <img
+                          key={photo.id}
+                          src={photo.previewDataUrl}
+                          alt={`Scorecard page ${idx + 1}`}
+                          className="w-8 h-7 rounded object-cover border border-[#1F4A38] bg-[#081C15]"
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <Loader2 className="w-4 h-4 text-[#F5C451] animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#E6ECE9] truncate">
+                      {scannedPhotos.length > 1
+                        ? `Reading ${scannedPhotos.length} scorecard pages...`
+                        : 'Reading scorecard photo...'}
+                    </p>
+                    <p className="text-[11px] text-[#8DA398] truncate">
+                      {scannedPhotos.length > 1
+                        ? 'Combining pages, players, and hole-by-hole scores'
+                        : 'Extracting course, players, and hole-by-hole scores'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelScan}
+                  className="min-h-[34px] px-2.5 text-xs font-medium text-[#B4C4BC] hover:text-[#E6ECE9] border border-[#1F4A38] rounded-lg bg-[#081C15] cursor-pointer shrink-0"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : scannedPhotos.length > 0 ? (
+              <div className="divide-y divide-[#1F4A38]">
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPhotoExpanded((prev) => !prev)}
+                    className="flex items-center gap-2 min-w-0 text-left cursor-pointer group"
+                    aria-expanded={photoExpanded}
+                  >
+                    <div className="flex items-center -space-x-2 shrink-0">
+                      {scannedPhotos.slice(0, 3).map((photo, idx) => (
+                        <img
+                          key={photo.id}
+                          src={photo.previewDataUrl}
+                          alt={`Scorecard page ${idx + 1}`}
+                          className="w-8 h-7 rounded object-cover border border-[#1F4A38] bg-[#081C15]"
+                        />
+                      ))}
+                      {scannedPhotos.length > 3 && (
+                        <span className="w-7 h-7 rounded bg-[#163F2F] border border-[#1F4A38] text-[10px] font-mono font-semibold text-[#F5C451] flex items-center justify-center">
+                          +{scannedPhotos.length - 3}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <span className="flex items-center gap-1 text-xs font-semibold text-[#E6ECE9] group-hover:text-[#F5C451] transition-colors">
+                        <span className="truncate">
+                          {scannedPhotos.length > 1
+                            ? `Scorecard Photos (${scannedPhotos.length} pages)`
+                            : 'Scorecard Photo'}
+                        </span>
+                        {photoExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-[#8DA398] shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-[#8DA398] shrink-0" />
+                        )}
+                      </span>
+                      <span className="block text-[11px] text-[#8DA398] truncate">
+                        {photoExpanded
+                          ? 'Tap any page to zoom'
+                          : scannedPhotos.length > 1
+                            ? 'Tap to preview pages while editing'
+                            : 'Need page 2? Tap + Page or preview'}
+                      </span>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {scannedPhotos.length < MAX_SCAN_PHOTOS && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="md:hidden min-h-[34px] px-2 inline-flex items-center gap-1 text-[11px] font-semibold bg-[#F5C451] hover:bg-[#FCD34D] text-[#081C15] rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Page
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => uploadInputRef.current?.click()}
+                          className="hidden md:inline-flex min-h-[34px] px-2.5 items-center gap-1 text-xs font-semibold bg-[#F5C451] hover:bg-[#FCD34D] text-[#081C15] rounded-lg cursor-pointer whitespace-nowrap"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Page
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void runScorecardScan(scannedPhotos)}
+                      aria-label="Rescan scorecard pages"
+                      title="Rescan all attached pages"
+                      className="hidden sm:inline-flex min-h-[34px] px-2 items-center gap-1 text-[11px] md:text-xs font-medium text-[#B4C4BC] hover:text-[#F5C451] border border-[#1F4A38] rounded-lg bg-[#081C15] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3 md:w-3.5 md:h-3.5" />
+                      Rescan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetScanState}
+                      aria-label="Clear scanned photos"
+                      className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-[#8DA398] hover:text-[#E6ECE9] hover:bg-[#163F2F] transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {photoExpanded && (
+                  <div className="p-2.5 bg-[#081C15] space-y-2.5">
+                    <div
+                      className={
+                        scannedPhotos.length === 1
+                          ? 'flex justify-center'
+                          : 'grid grid-cols-2 sm:grid-cols-3 gap-2'
+                      }
+                    >
+                      {scannedPhotos.map((photo, idx) => (
+                        <div
+                          key={photo.id}
+                          className="relative group rounded-lg overflow-hidden border border-[#1F4A38] bg-[#0D281E]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setZoomPhotoIdx(idx)}
+                            className="block w-full cursor-zoom-in"
+                            aria-label={`Zoom scorecard page ${idx + 1}`}
+                          >
+                            <img
+                              src={photo.previewDataUrl}
+                              alt={`Scanned golf scorecard page ${idx + 1}`}
+                              className={
+                                scannedPhotos.length === 1
+                                  ? 'max-h-[240px] md:max-h-[300px] w-auto mx-auto object-contain'
+                                  : 'h-32 md:h-40 w-full object-cover'
+                              }
+                            />
+                            <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#081C15]/85 border border-[#1F4A38] text-[10px] font-medium text-[#E6ECE9]">
+                              <Maximize2 className="w-2.5 h-2.5 text-[#F5C451]" />
+                              Zoom
+                            </span>
+                          </button>
+                          <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#081C15]/85 border border-[#1F4A38] text-[10px] font-mono font-semibold text-[#F5C451]">
+                            Page {idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveScannedPhoto(photo.id)}
+                            aria-label={`Remove page ${idx + 1}`}
+                            className="absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-[#081C15]/85 border border-[#1F4A38] text-[#B4C4BC] hover:text-[#FCA5A5] hover:border-[#F87171]/50 flex items-center justify-center cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#1F4A38]/70">
+                      <span className="text-[11px] text-[#8DA398]">
+                        {scannedPhotos.length} of {MAX_SCAN_PHOTOS} pages attached
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {scannedPhotos.length < MAX_SCAN_PHOTOS && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => cameraInputRef.current?.click()}
+                              className="md:hidden min-h-[32px] px-2.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#E6ECE9] border border-[#1F4A38] bg-[#0D281E] hover:border-[#F5C451]/60 rounded-lg cursor-pointer"
+                            >
+                              <Camera className="w-3 h-3 text-[#F5C451]" />
+                              Take Page
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => uploadInputRef.current?.click()}
+                              className="min-h-[32px] px-2.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#E6ECE9] border border-[#1F4A38] bg-[#0D281E] hover:border-[#F5C451]/60 rounded-lg cursor-pointer"
+                            >
+                              <ImageIcon className="w-3 h-3 text-[#F5C451]" />
+                              <span className="md:hidden">Add from Library</span>
+                              <span className="hidden md:inline">Add More Photos</span>
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void runScorecardScan(scannedPhotos)}
+                          className="sm:hidden min-h-[32px] px-2.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#B4C4BC] hover:text-[#F5C451] border border-[#1F4A38] bg-[#0D281E] rounded-lg cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Rescan
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {scanResult && scanResult.players.length > 1 ? (
+                  <div className="px-3 py-2 space-y-1.5 bg-[#0D281E]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[#B4C4BC]">
+                        Select Your Row ({scanResult.players.length} players detected)
+                      </span>
+                      <span className="text-[11px] text-[#8DA398] hidden sm:inline">
+                        Review scores below before saving
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {scanResult.players.map((player, idx) => {
+                        const isSelected = idx === selectedPlayerIdx;
+                        return (
+                          <button
+                            key={`${player.name}-${idx}`}
+                            type="button"
+                            onClick={() => handleSelectScannedPlayer(idx)}
+                            className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                              isSelected
+                                ? 'bg-[#F5C451] text-[#081C15] border-[#F5C451] font-semibold'
+                                : 'bg-[#081C15] text-[#E6ECE9] border-[#1F4A38] hover:border-[#F5C451]/60'
+                            }`}
+                          >
+                            <span>{player.name}</span>
+                            <span
+                              className={`font-mono tabular-nums text-[11px] ${
+                                isSelected ? 'text-[#081C15]/80' : 'text-[#8DA398]'
+                              }`}
+                            >
+                              · {player.totalScore}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : scanResult && selectedScannedPlayer ? (
+                  <div className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#B4C4BC] bg-[#0D281E]">
+                    <span>
+                      Pre-filled for{' '}
+                      <strong className="text-[#E6ECE9]">{selectedScannedPlayer.name}</strong>{' '}
+                      <span className="font-mono tabular-nums text-[#F5C451]">
+                        ({selectedScannedPlayer.totalScore})
+                      </span>
+                    </span>
+                    <span className="text-[#8DA398]">Review and revise anything before saving</span>
+                  </div>
+                ) : null}
+
+                {scanResult &&
+                  (uncertainHoleSet.size > 0 ||
+                    scanResult.notes ||
+                    (selectedScannedPlayer && !selectedScannedPlayer.hasPutts)) && (
+                    <div className="px-3 py-2 bg-[#F5C451]/10 border-t border-[#F5C451]/25 space-y-1.5">
+                      {uncertainHoleSet.size > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#F5C451]">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span className="font-medium">Double-check handwriting on:</span>
+                          {selectedScannedPlayer?.uncertainHoles.map((holeNum) => (
+                            <button
+                              key={holeNum}
+                              type="button"
+                              onClick={() => {
+                                setEntryMode('detailed');
+                                setActiveHoleIdx(Math.max(0, Math.min(holes.length - 1, holeNum - 1)));
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-[#081C15] border border-[#F5C451]/50 text-[11px] font-mono font-semibold text-[#F5C451] hover:bg-[#163F2F] cursor-pointer"
+                            >
+                              H{holeNum}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {scanResult.notes && (
+                        <p className="text-[11px] text-[#E6ECE9]/90">{scanResult.notes}</p>
+                      )}
+                      {selectedScannedPlayer && !selectedScannedPlayer.hasPutts && (
+                        <p className="text-[11px] text-[#B4C4BC]">
+                          Putts/fairways weren&apos;t listed on the card—defaulted for quick editing below.
+                        </p>
+                      )}
+                    </div>
+                  )}
+              </div>
+            ) : (
+              <div className="px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#E6ECE9] truncate">
+                    Scan Paper Scorecard
+                  </p>
+                  <p className="text-[11px] text-[#8DA398] truncate">
+                    Take 1 or more pages (Front 9 / Back 9), then revise before saving
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="md:hidden min-h-[36px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold bg-[#F5C451] hover:bg-[#FCD34D] text-[#081C15] rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    Take Photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="min-h-[36px] px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-[#E6ECE9] hover:text-[#F5C451] border border-[#1F4A38] bg-[#123528] hover:bg-[#163F2F] rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span className="md:hidden">Library</span>
+                    <span className="hidden md:inline">Upload Scorecard Photos</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {scanError && (
+            <div className="px-3 py-2 rounded-lg border border-[#F87171]/40 bg-[#7F1D1D]/40 text-xs font-medium text-[#FCA5A5] flex items-center justify-between gap-2">
+              <span>{scanError}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setScanError(null);
+                  if (scannedPhotos.length > 0) {
+                    void runScorecardScan(scannedPhotos);
+                  } else if (window.innerWidth < 768) {
+                    cameraInputRef.current?.click();
+                  } else {
+                    uploadInputRef.current?.click();
+                  }
+                }}
+                className="px-2 py-1 rounded bg-[#081C15]/70 border border-[#F87171]/40 text-[11px] font-semibold text-[#FCA5A5] hover:text-white cursor-pointer shrink-0"
+              >
+                {scannedPhotos.length > 0 ? 'Retry Scan' : 'Try Again'}
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="px-3 py-2 md:px-4 md:py-3 rounded-lg border border-[#F87171]/40 bg-[#7F1D1D]/40 text-xs font-medium text-[#FCA5A5]">
               {errorMsg}
@@ -990,17 +1724,31 @@ export function ScorecardModal({
               <div className="grid grid-cols-6 sm:grid-cols-9 gap-1 sm:gap-1.5">
                 {holes.map((h, idx) => {
                   const isActive = idx === activeHoleIdx;
+                  const isUncertain = uncertainHoleSet.has(h.holeNumber);
                   return (
                     <button
                       key={h.holeNumber}
                       type="button"
                       onClick={() => setActiveHoleIdx(idx)}
-                      className={`min-h-[46px] sm:min-h-[54px] p-1 sm:p-1.5 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                      title={
+                        isUncertain
+                          ? `Hole ${h.holeNumber}: scanned handwriting had low confidence — verify score`
+                          : undefined
+                      }
+                      className={`relative min-h-[46px] sm:min-h-[54px] p-1 sm:p-1.5 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                         isActive
                           ? 'border-[#F5C451] bg-[#163F2F] ring-1 ring-[#F5C451]'
-                          : 'border-[#1F4A38] bg-[#0D281E] hover:bg-[#123528]'
+                          : isUncertain
+                            ? 'border-[#F5C451]/60 bg-[#0D281E] hover:bg-[#123528]'
+                            : 'border-[#1F4A38] bg-[#0D281E] hover:bg-[#123528]'
                       }`}
                     >
+                      {isUncertain && (
+                        <span
+                          aria-label="Verify scanned score"
+                          className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#F5C451]"
+                        />
+                      )}
                       <span className="text-[10px] font-mono tabular-nums text-[#B4C4BC]">
                         H{h.holeNumber} · P{h.par}
                       </span>
@@ -1492,6 +2240,95 @@ export function ScorecardModal({
           </div>
         </form>
       </div>
+
+      {zoomPhotoIdx !== null && scannedPhotos[zoomPhotoIdx] && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/90 flex flex-col items-center justify-center p-3 md:p-6"
+          onClick={() => setZoomPhotoIdx(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Zoomed scorecard photo"
+        >
+          <div
+            className="w-full max-w-5xl flex items-center justify-between gap-2 pb-2.5 text-xs text-[#E6ECE9]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="font-medium">
+              {scannedPhotos.length > 1
+                ? `Scorecard Page ${zoomPhotoIdx + 1} of ${scannedPhotos.length}`
+                : 'Scorecard Photo · Tap photo to close'}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {scannedPhotos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={zoomPhotoIdx === 0}
+                    onClick={() => setZoomPhotoIdx((idx) => (idx !== null ? Math.max(0, idx - 1) : 0))}
+                    aria-label="Previous scorecard page"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-[#0D281E] border border-[#1F4A38] text-[#E6ECE9] hover:text-[#F5C451] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zoomPhotoIdx >= scannedPhotos.length - 1}
+                    onClick={() =>
+                      setZoomPhotoIdx((idx) =>
+                        idx !== null ? Math.min(scannedPhotos.length - 1, idx + 1) : 0,
+                      )
+                    }
+                    aria-label="Next scorecard page"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-[#0D281E] border border-[#1F4A38] text-[#E6ECE9] hover:text-[#F5C451] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setZoomPhotoIdx(null)}
+                aria-label="Close zoomed photo"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-[#0D281E] border border-[#1F4A38] text-[#E6ECE9] hover:text-[#F5C451] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div
+            className="flex-1 w-full max-w-5xl overflow-auto flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={scannedPhotos[zoomPhotoIdx].previewDataUrl}
+              alt={`Full-size scanned golf scorecard page ${zoomPhotoIdx + 1}`}
+              onClick={() => setZoomPhotoIdx(null)}
+              className="max-w-full max-h-[82dvh] object-contain rounded-lg border border-[#1F4A38] cursor-zoom-out"
+            />
+          </div>
+          {scannedPhotos.length > 1 && (
+            <div
+              className="pt-2.5 flex items-center gap-1.5 overflow-x-auto max-w-full"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {scannedPhotos.map((photo, idx) => (
+                <button
+                  key={photo.id}
+                  type="button"
+                  onClick={() => setZoomPhotoIdx(idx)}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-mono font-semibold cursor-pointer whitespace-nowrap ${
+                    idx === zoomPhotoIdx
+                      ? 'bg-[#F5C451] text-[#081C15] border-[#F5C451]'
+                      : 'bg-[#0D281E] text-[#E6ECE9] border-[#1F4A38] hover:border-[#F5C451]/60'
+                  }`}
+                >
+                  Page {idx + 1}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

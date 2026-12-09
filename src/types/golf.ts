@@ -104,3 +104,27 @@ export interface CourseTemplatePayload {
   holePars: Array<3 | 4 | 5>;
   teeBoxes?: CourseTeeBoxPayload[];
 }
+
+export interface ScannedScorecardPlayer {
+  name: string;
+  totalScore: number;
+  holes: HoleRecord[];
+  uncertainHoles: number[];
+  hasPutts: boolean;
+  hasPenalties: boolean;
+  hasFairways: boolean;
+}
+
+export interface ScannedScorecardResult {
+  courseName: string | null;
+  teeName: string | null;
+  playedAt: string | null;
+  holeCount: HoleCount;
+  courseRating: number | null;
+  slopeRating: number | null;
+  holePars: Array<3 | 4 | 5>;
+  matchedCourseId: number | null;
+  matchedTeeName: string | null;
+  players: ScannedScorecardPlayer[];
+  notes: string | null;
+}

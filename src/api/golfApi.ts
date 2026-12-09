@@ -5,6 +5,7 @@ import type {
   CourseTemplatePayload,
   GolfRound,
   GolfRoundPayload,
+  ScannedScorecardResult,
   UserProfile,
 } from '../types/golf.ts';
 
@@ -275,3 +276,27 @@ export async function importRoundsBatchApi(
 
   return imported;
 }
+
+export async function scanScorecardPhotosApi(
+  images: Array<{ imageBase64: string; mimeType: string }>,
+  signal?: AbortSignal,
+): Promise<ScannedScorecardResult> {
+  const data = await handleResponse<{ scan: ScannedScorecardResult }>(
+    await fetch('/api/scorecards/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ images }),
+      signal,
+    }),
+  );
+  return data.scan;
+}
+
+export async function scanScorecardPhotoApi(
+  imageBase64: string,
+  mimeType: string,
+  signal?: AbortSignal,
+): Promise<ScannedScorecardResult> {
+  return scanScorecardPhotosApi([{ imageBase64, mimeType }], signal);
+}
+
